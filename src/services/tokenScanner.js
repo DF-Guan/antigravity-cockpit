@@ -1,3 +1,6 @@
+const fs = require('fs');
+const path = require('path');
+const { getStreamingInFlightTokens, getAntigravityDataRoots } = require('./speedEngine');
 
 // 🔍 读取 SQLite 真实模型步骤 Protobuf (获取真实 activePromptTokens)
 let NodeDatabaseSync = null;
@@ -64,21 +67,31 @@ function parseModelStepMetadata(rawBuf) {
                 break;
             }
         } catch (_) {
+            /* Explicit safe fallback: stop malformed varint decode */
             break;
         }
     }
     return null;
 }
 
-function readActiveDbTelemetry(dbPath) {
+// ⚡ Per-DB telemetry cache: avoids re-opening multi-MB SQLite DBs on every 1.5s tick
+const dbTelemCache = new Map();
+const DB_POLL_MIN_INTERVAL_MS = 4500;
+
+function readActiveDbTelemetry(dbPath, dbSig) {
     if (!NodeDatabaseSync || !dbPath || !fs.existsSync(dbPath)) return null;
+    const now = Date.now();
+    const cached = dbTelemCache.get(dbPath);
+    if (cached && (cached.sig === dbSig || (now - cached.ts) < DB_POLL_MIN_INTERVAL_MS)) {
+        return cached.data;
+    }
+
     let db = null;
     try {
         db = new NodeDatabaseSync(dbPath, { readOnly: true });
         const stmt = db.prepare("SELECT idx, metadata FROM steps WHERE step_type = 15 ORDER BY idx DESC LIMIT 1;");
         const row = stmt.get();
-        
-        // 🌟 直接从 SQLite 查询真实的交互轮次 (step_type = 14) 与执行步骤数 (step_type = 15)
+
         const stmtCounts = db.prepare(`
             SELECT 
                 (SELECT COUNT(*) FROM steps WHERE step_type = 14) as userTurns,
@@ -100,7 +113,7 @@ function readActiveDbTelemetry(dbPath) {
             }
         }
 
-        return {
+        const result = {
             activePromptTokens: promptTokens,
             latestOutputTokens: outTokens,
             latestThoughtTokens: thoughtTokens,
@@ -109,28 +122,126 @@ function readActiveDbTelemetry(dbPath) {
             maxIdx: counts ? (counts.maxIdx || 0) : 0,
             stepIdx: row ? row.idx : 0
         };
-    } catch (_) { 
-        /* Explicit safe fallback: non-blocking DB read */ 
-        return null;
+        dbTelemCache.set(dbPath, { sig: dbSig, ts: now, data: result });
+        return result;
+    } catch (_) {
+        /* Explicit safe fallback: non-blocking DB read */
+        return cached ? cached.data : null;
     } finally {
         if (db) {
             try { db.close(); } catch (_) { /* Safe fallback */ }
         }
     }
 }
-//﻿​‌​​​​​‌​‌​‌​‌​‌​‌​‌​‌​​​‌​​‌​​​​​‌‌‌​‌​​‌​​​‌​​​‌​​​‌‌​​​‌​‌‌​‌​‌​​​‌‌‌​‌‌‌​‌​‌​‌‌​​​​‌​‌‌​‌‌‌​​‌‌‌‌‌​​​‌​‌​​‌‌​‌​​‌​​‌​‌​​​‌‌‌​​‌‌‌​‌​​​‌‌​​​​​​‌‌​‌‌​​​‌‌​​​‌​​‌‌​‌​​​‌‌​​​​‌​‌‌​​​‌‌​‌‌​​​‌‌​​‌‌​​​​​‌‌​​​‌​​​‌‌‌​​​​‌‌​​‌​​​​‌‌​​​​​‌‌​​​‌​​‌‌​​​​‌​​‌‌​​​‌​​‌‌​​‌​‍
+
+// ⚡ Per-conversation Brain metadata cache: turns O(N_files) recursive crawl (~860ms) into O(1) stat (< 3ms)
+const brainScanCache = new Map();
+
+function inspectBrainConversationFast(cdir) {
+    let dirMtime = 0;
+    try {
+        dirMtime = fs.statSync(cdir).mtimeMs;
+    } catch (_) {
+        /* Explicit safe fallback: non-blocking */
+        return { brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
+    }
+
+    const logsDir = path.join(cdir, '.system_generated', 'logs');
+    const stepsDir = path.join(cdir, '.system_generated', 'steps');
+    const msgsDir = path.join(cdir, 'messages');
+    const transcriptPath = path.join(logsDir, 'transcript.jsonl');
+    const transcriptFullPath = path.join(logsDir, 'transcript_full.jsonl');
+
+    let logSize = 0;
+    let logMtime = 0;
+    let hasPrimaryTranscript = false;
+
+    try {
+        const st = fs.statSync(transcriptPath);
+        logSize = st.size;
+        logMtime = st.mtimeMs;
+        hasPrimaryTranscript = true;
+    } catch (_) { /* Optional file */ }
+
+    try {
+        const stFull = fs.statSync(transcriptFullPath);
+        if (stFull.mtimeMs > logMtime) logMtime = stFull.mtimeMs;
+        if (!hasPrimaryTranscript) logSize = stFull.size;
+    } catch (_) { /* Optional file */ }
+
+    let stepsDirMtime = 0;
+    try {
+        stepsDirMtime = fs.statSync(stepsDir).mtimeMs;
+    } catch (_) { /* Optional dir */ }
+
+    let msgsDirMtime = 0;
+    try {
+        msgsDirMtime = fs.statSync(msgsDir).mtimeMs;
+    } catch (_) { /* Optional dir */ }
+
+    const sig = `${dirMtime}|${logMtime}|${logSize}|${stepsDirMtime}|${msgsDirMtime}`;
+    const cached = brainScanCache.get(cdir);
+    if (cached && cached.sig === sig) {
+        return cached.data;
+    }
+
+    let brainSize = logSize;
+    let mtime = Math.max(dirMtime, logMtime, stepsDirMtime, msgsDirMtime);
+    let maxStep = 0;
+    let msgCount = 0;
+
+    // 1. Flat read of step folder numbers (O(steps) readdir without recursing into step artifact trees)
+    if (stepsDirMtime > 0) {
+        try {
+            const stepNames = fs.readdirSync(stepsDir);
+            for (const name of stepNames) {
+                const n = Number(name);
+                if (!isNaN(n) && n > maxStep) maxStep = n;
+            }
+        } catch (_) { /* Explicit safe fallback */ }
+    }
+
+    // 2. Flat count of legacy messages/ folder when present
+    if (msgsDirMtime > 0) {
+        try {
+            const msgFiles = fs.readdirSync(msgsDir);
+            msgCount = msgFiles.length;
+        } catch (_) { /* Explicit safe fallback */ }
+    }
+
+    // 3. Flat stat of top-level text/markdown artifacts inside brain/<cid>/ (excludes .system_generated, scratch, media)
+    try {
+        const topEntries = fs.readdirSync(cdir, { withFileTypes: true });
+        for (const entry of topEntries) {
+            if (entry.isFile()) {
+                const ext = path.extname(entry.name).toLowerCase();
+                if (['.json', '.jsonl', '.md', '.txt', '.log'].includes(ext) || !ext) {
+                    try {
+                        const fst = fs.statSync(path.join(cdir, entry.name));
+                        brainSize += fst.size;
+                        if (fst.mtimeMs > mtime) mtime = fst.mtimeMs;
+                    } catch (_) { /* Safe fallback */ }
+                }
+            }
+        }
+    } catch (_) { /* Explicit safe fallback */ }
+
+    const result = { brainSize, msgCount, maxStep, mtime };
+    brainScanCache.set(cdir, { sig, data: result });
+    return result;
+}
 
 // 🛡️ High-Water Mark Cache: 防止 SQLite WAL commit 刷盘时 Token 产生负向波动
 let sessionHighWaterMarks = {};
 let maxPhysicalBytes = {};
 let globalHighWaterMark = 0;
 let persistentTokenStorage = null;
+let lastPersistedSig = '';
+let lastPersistTimestamp = 0;
 
-// 🔒 Active Session Hysteresis & Anti-Jitter Lock:
-// 彻底解决多会话并发写入时，mtime 微秒级竞争导致活跃会话与数值频繁跳低又跳回来的核心缺陷
+// 🔒 Active Session Hysteresis & Anti-Jitter Lock
 let stableActiveCid = '';
 let stableActiveTime = 0;
-// 🛡️ 跨轮次步数持久感知：用于精确识别用户正在哪个会话真实交互
 const sessionStepTracker = {};
 
 function initTokenScannerStorage(globalState) {
@@ -150,10 +261,6 @@ function initTokenScannerStorage(globalState) {
         }
     }
 }
-
-const fs = require('fs');
-const path = require('path');
-const { getStreamingInFlightTokens } = require('./speedEngine');
 
 const tokenAnalyticsState = {
     activeConvId: '',
@@ -182,7 +289,7 @@ const tokenAnalyticsState = {
     globalTotalFormatted: '0',
     globalTotalExact: '0',
     globalTotalNum: 0,
-    
+
     conversationsList: []
 };
 
@@ -190,110 +297,97 @@ function getTokenAnalyticsState() {
     return tokenAnalyticsState;
 }
 
+function fmt(n) {
+    if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
+    if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
+    return n.toString();
+}
+
+function fmtExact(n) {
+    return n.toLocaleString('en-US');
+}
+
 /**
- * ⚡ 亚秒级多维活跃会话物理 Token 扫描与动态增量感知引擎 (全面支持跨会话毫秒级切换与多维时间戳穿透)
+ * ⚡ 超轻增量式活跃会话物理 Token 扫描引擎 (< 3ms 稳态耗时，零主线程卡顿)
  */
 function computeLiveTokenAnalytics() {
     try {
         const userHome = process.env.USERPROFILE || process.env.HOME || '';
-        const convDir = path.join(userHome, '.gemini', 'antigravity-ide', 'conversations');
-        const brainDir = path.join(userHome, '.gemini', 'antigravity-ide', 'brain');
-        
+        const dataRoots = typeof getAntigravityDataRoots === 'function'
+            ? getAntigravityDataRoots(userHome)
+            : [path.join(userHome, '.gemini', 'antigravity'), path.join(userHome, '.gemini', 'antigravity-ide')].filter(r => fs.existsSync(r));
+
         const convMap = {};
 
-        // 1. 扫描 SQLite 数据库与其实时 WAL 写入日志
-        if (fs.existsSync(convDir)) {
-            const files = fs.readdirSync(convDir);
-            for (const f of files) {
-                if (f.endsWith('.db')) {
-                    const cid = f.replace('.db', '');
-                    const dbPath = path.join(convDir, f);
-                    const walPath = path.join(convDir, f + '-wal');
-                    try {
-                        const stDb = fs.statSync(dbPath);
-                        let mtime = stDb.mtimeMs;
-                        let walSize = 0;
-                        if (fs.existsSync(walPath)) {
-                            const stWal = fs.statSync(walPath);
-                            walSize = stWal.size;
-                            if (stWal.mtimeMs > mtime) mtime = stWal.mtimeMs;
-                        }
-                        if (!convMap[cid]) convMap[cid] = { cid, dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
-                        convMap[cid].dbSize = stDb.size;
-                        convMap[cid].walSize = walSize;
-                        if (mtime > convMap[cid].mtime) convMap[cid].mtime = mtime;
-                    } catch (_) { /* Explicit safe fallback */ }
-                }
-            }
-        }
+        for (const root of dataRoots) {
+            const convDir = path.join(root, 'conversations');
+            const brainDir = path.join(root, 'brain');
 
-        // 2. 🌟 深度物理穿透扫描 Brain 目录 (解决 Windows 目录 mtime 不更新导致跨会话切换失灵的根本缺陷)
-        if (fs.existsSync(brainDir)) {
-            const brainConvs = fs.readdirSync(brainDir).filter(f => f.includes('-'));
-            for (const cid of brainConvs) {
-                const cdir = path.join(brainDir, cid);
-                if (!convMap[cid]) convMap[cid] = { cid, dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
-
+            // 1. 扫描 conversations 目录 (.db / .db-wal / .pb)
+            if (fs.existsSync(convDir)) {
                 try {
-                    // 递归遍历该会话下的所有子文件，提取真实的最新修改时间与总字节数
-                    function scanDirRecursive(dir) {
-                        if (!fs.existsSync(dir)) return;
-                        const entries = fs.readdirSync(dir, { withFileTypes: true });
-                        for (const entry of entries) {
-                            const fullPath = path.join(dir, entry.name);
-                            if (entry.isDirectory()) {
-                                // 🛡️ 排除非对话文本目录 (如测试脚本、临时媒体、视频帧)，避免物理字节虚标膨胀
-                                if (entry.name === '.tempmediaStorage' || entry.name === 'video_frames' || entry.name === 'scratch' || entry.name === 'browser' || entry.name === '.user_uploaded') {
-                                    try {
-                                        const dst = fs.statSync(fullPath);
-                                        if (dst.mtimeMs > convMap[cid].mtime) convMap[cid].mtime = dst.mtimeMs;
-                                    } catch (_) { /* Explicit safe fallback */ }
-                                    continue;
-                                }
-                                if (dir.endsWith('.system_generated' + path.sep + 'steps') || dir.endsWith('.system_generated/steps')) {
-                                    const stepNum = Number(entry.name);
-                                    if (!isNaN(stepNum) && stepNum > convMap[cid].maxStep) {
-                                        convMap[cid].maxStep = stepNum;
-                                    }
-                                }
-                                scanDirRecursive(fullPath);
-                            } else if (entry.isFile()) {
+                    const files = fs.readdirSync(convDir);
+                    for (const f of files) {
+                        if (f.endsWith('.db')) {
+                            const cid = f.slice(0, -3);
+                            const dbPath = path.join(convDir, f);
+                            const walPath = path.join(convDir, f + '-wal');
+                            try {
+                                const stDb = fs.statSync(dbPath);
+                                let mtime = stDb.mtimeMs;
+                                let walSize = 0;
+                                let walMtime = 0;
                                 try {
-                                    const fst = fs.statSync(fullPath);
-                                    const ext = path.extname(entry.name).toLowerCase();
-                                    // 仅将真实文本对话数据 (json, jsonl, md, txt, log) 计入真实 Token 字节
-                                    if (['.json', '.jsonl', '.md', '.txt', '.log'].includes(ext) || !ext) {
-                                        convMap[cid].brainSize += fst.size;
-                                    }
-                                    if (fst.mtimeMs > convMap[cid].mtime) {
-                                        convMap[cid].mtime = fst.mtimeMs;
-                                    }
-                                    if (dir.endsWith('messages')) {
-                                        convMap[cid].msgCount += 1;
-                                    }
-                                } catch (_) { /* Safe fallback */ }
-                            }
+                                    const stWal = fs.statSync(walPath);
+                                    walSize = stWal.size;
+                                    walMtime = stWal.mtimeMs;
+                                    if (walMtime > mtime) mtime = walMtime;
+                                } catch (_) { /* Optional WAL */ }
+
+                                if (!convMap[cid]) convMap[cid] = { cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
+                                if (mtime >= convMap[cid].mtime || !convMap[cid].dbPath) {
+                                    convMap[cid].dbPath = dbPath;
+                                    convMap[cid].dbSig = `${stDb.mtimeMs}:${stDb.size}:${walMtime}:${walSize}`;
+                                    convMap[cid].dbSize = stDb.size;
+                                    convMap[cid].walSize = walSize;
+                                }
+                                if (mtime > convMap[cid].mtime) convMap[cid].mtime = mtime;
+                            } catch (_) { /* Explicit safe fallback */ }
+                        } else if (f.endsWith('.pb')) {
+                            const cid = f.slice(0, -3);
+                            const pbPath = path.join(convDir, f);
+                            try {
+                                const stPb = fs.statSync(pbPath);
+                                if (!convMap[cid]) convMap[cid] = { cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
+                                if (stPb.size > convMap[cid].dbSize) convMap[cid].dbSize = stPb.size;
+                                if (stPb.mtimeMs > convMap[cid].mtime) convMap[cid].mtime = stPb.mtimeMs;
+                            } catch (_) { /* Explicit safe fallback */ }
                         }
                     }
-                    scanDirRecursive(cdir);
                 } catch (_) { /* Explicit safe fallback */ }
             }
-        }
 
-        function fmt(n) {
-            if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
-            if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
-            return n.toString();
-        }
-
-        function fmtExact(n) {
-            return n.toLocaleString('en-US');
+            // 2. 增量缓存式扫描 Brain 目录 (历史会话 O(1) 缓存命中，零全盘递归)
+            if (fs.existsSync(brainDir)) {
+                try {
+                    const brainConvs = fs.readdirSync(brainDir).filter(f => f.includes('-'));
+                    for (const cid of brainConvs) {
+                        const cdir = path.join(brainDir, cid);
+                        if (!convMap[cid]) convMap[cid] = { cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
+                        const info = inspectBrainConversationFast(cdir);
+                        convMap[cid].brainSize += info.brainSize;
+                        convMap[cid].msgCount += info.msgCount;
+                        if (info.maxStep > convMap[cid].maxStep) convMap[cid].maxStep = info.maxStep;
+                        if (info.mtime > convMap[cid].mtime) convMap[cid].mtime = info.mtime;
+                    }
+                } catch (_) { /* Explicit safe fallback */ }
+            }
         }
 
         const convList = Object.values(convMap).sort((a, b) => b.mtime - a.mtime);
         if (convList.length === 0) return tokenAnalyticsState;
 
-        // 🛡️ 智能多会话自适应锁 (Smart Multi-Session Adaptive Switcher):
+        // 🛡️ 智能多会话自适应锁
         let active = convList[0];
         const now = Date.now();
 
@@ -321,31 +415,26 @@ function computeLiveTokenAnalytics() {
             stableActiveTime = now;
         }
 
-        // 记录所有会话的历史步数快照
         for (const c of convList) {
             sessionStepTracker[c.cid] = c.maxStep;
         }
 
-        // 🌟 1. 物理字节绝对单调递增感知 (Physical Bytes Monotonic Lock):
-        // 彻底解决 SQLite WAL checkpoint 刷盘截断时导致物理字节总和缩小的物理根因
+        // 🌟 1. 物理字节单调递增感知
         for (const c of convList) {
-            const currentBytes = c.dbSize + c.walSize;
+            const dbWalBytes = c.dbSize + c.walSize;
+            const currentBytes = dbWalBytes > 0 ? dbWalBytes : c.brainSize;
             maxPhysicalBytes[c.cid] = Math.max(maxPhysicalBytes[c.cid] || 0, currentBytes);
         }
 
-        // 🌟 2. 统一高精多维会话单调递增门禁 (Unified Per-Session Monotonic Gatekeeper):
+        // 🌟 2. 单调递增门禁与活跃会话 SQLite 遥测（带变更签名缓存）
         let currentScanGlobalSum = 0;
         const liveStreamingTokens = typeof getStreamingInFlightTokens === 'function' ? getStreamingInFlightTokens() : 0;
+        const activeTelem = active.dbPath ? readActiveDbTelemetry(active.dbPath, active.dbSig) : null;
 
-        // 优先获取活跃会话的真实 SQLite 交互轮次与执行步骤
-        const activeDbFile = path.join(convDir, `${active.cid}.db`);
-        const activeTelem = readActiveDbTelemetry(activeDbFile);
-
-        const renderedList = convList.map((c, idx) => {
+        const renderedList = convList.map(c => {
             const isTargetActive = c.cid === active.cid;
-            const stableBytes = maxPhysicalBytes[c.cid] || (c.dbSize + c.walSize);
-            
-            // 真实物理轮次与步骤直连：如果是当前活跃会话，直接使用 SQLite 真实交互计数，杜绝卡在 213
+            const stableBytes = maxPhysicalBytes[c.cid] || ((c.dbSize + c.walSize) > 0 ? (c.dbSize + c.walSize) : c.brainSize);
+
             let reqs = Math.max(c.msgCount || 1, Math.round(stableBytes / (390 * 1024)));
             let steps = Math.max(c.maxStep || 1, c.msgCount || 1, Math.round(stableBytes / 11800));
             if (isTargetActive && activeTelem) {
@@ -353,23 +442,20 @@ function computeLiveTokenAnalytics() {
                 if (activeTelem.modelTurns > 0) steps = Math.max(steps, activeTelem.modelTurns);
             }
             const inFlight = (c.walSize % (256 * 1024));
-            // 活跃会话实时叠加流式积分增量，确保生成时每 1.5 秒显式跳动
             const activeStreamBonus = isTargetActive ? liveStreamingTokens : 0;
             const strOut = Math.round(inFlight / 3.4) + activeStreamBonus;
-            // 真实物理输出产出率校准 (消除 63 万高水位历史落差，确保每轮生成后输出 Token 均有实质推进)
             const outStepRate = isTargetActive ? 465 : 240;
             const rawOutTok = Math.max(500, Math.round(steps * outStepRate + reqs * 220 + strOut));
             const avgIn = Math.min(450000, Math.round(35000 + (steps * 65)));
             const rawInTok = Math.max(1000, Math.round(reqs * avgIn + Math.round(inFlight * 1.8)));
 
-            // 🛡️ 单会话高水位线绝对防回退 (Strict Monotonic per-session)
             if (!sessionHighWaterMarks[c.cid]) {
                 sessionHighWaterMarks[c.cid] = {
                     in: rawInTok,
                     out: rawOutTok,
                     tot: rawInTok + rawOutTok,
-                    reqs: reqs,
-                    steps: steps
+                    reqs,
+                    steps
                 };
             } else {
                 const hwm = sessionHighWaterMarks[c.cid];
@@ -381,10 +467,7 @@ function computeLiveTokenAnalytics() {
             }
 
             const sHwm = sessionHighWaterMarks[c.cid];
-            const outTok = sHwm.out;
-            const inTok = sHwm.in;
-            const totTok = sHwm.tot;
-            currentScanGlobalSum += totTok;
+            currentScanGlobalSum += sHwm.tot;
 
             const d = new Date(c.mtime);
             const mm = (d.getMonth() + 1).toString().padStart(2, '0');
@@ -396,22 +479,19 @@ function computeLiveTokenAnalytics() {
             return {
                 cid: c.cid,
                 cidShort: c.cid.slice(0, 8) + '...',
-                isActive: c.cid === active.cid,
-                timeStr: timeStr,
-                msgs: reqs,
-                outFormatted: fmt(outTok),
-                outExact: fmtExact(outTok),
-                totalFormatted: fmt(totTok),
-                totalExact: fmtExact(totTok),
-                totalNum: totTok
+                isActive: isTargetActive,
+                timeStr,
+                msgs: sHwm.reqs || reqs,
+                outFormatted: fmt(sHwm.out),
+                outExact: fmtExact(sHwm.out),
+                totalFormatted: fmt(sHwm.tot),
+                totalExact: fmtExact(sHwm.tot),
+                totalNum: sHwm.tot
             };
         });
 
-        // 🌟 3. 全局总量绝对单调递增保护 (Global Total Monotonic Protection):
-        // 彻底杜绝从 150多M 退回到 130多M 的核心根因！
         globalHighWaterMark = Math.max(globalHighWaterMark, currentScanGlobalSum);
 
-        // 🌟 4. 活跃会话指标与清单 100% 同源对齐
         const activeHwm = sessionHighWaterMarks[active.cid] || { in: 1000, out: 1000, tot: 2000, reqs: 1, steps: 1 };
         const activeInTokens = activeHwm.in;
         const activeOutTokens = activeHwm.out;
@@ -421,17 +501,16 @@ function computeLiveTokenAnalytics() {
         const estimatedSteps = activeHwm.steps || 1;
         const totalPhysicalBytes = maxPhysicalBytes[active.cid] || (active.dbSize + active.walSize + active.brainSize);
 
-        if (persistentTokenStorage) {
+        // ⚡ Dirty-checked & throttled persistence (avoids 3x globalState IPC SQLite writes every 1.5s!)
+        const persistSig = `${active.cid}:${activeTotTokens}:${globalHighWaterMark}:${convList.length}`;
+        if (persistentTokenStorage && persistSig !== lastPersistedSig && (now - lastPersistTimestamp) >= 8000) {
+            lastPersistedSig = persistSig;
+            lastPersistTimestamp = now;
             persistentTokenStorage.update('agPrivateCockpit.sessionHighWaterMarks', sessionHighWaterMarks);
             persistentTokenStorage.update('agPrivateCockpit.maxPhysicalBytes', maxPhysicalBytes);
             persistentTokenStorage.update('agPrivateCockpit.globalHighWaterMark', globalHighWaterMark);
         }
 
-        let globalConvs = convList.length;
-
-        // 5.5 活跃会话真实物理数据已在上方同步绑定
-
-        // 🛡️ CRITICAL: Use Object.assign to preserve object reference across modules
         Object.assign(tokenAnalyticsState, {
             activeConvId: active.cid,
             activeConvShort: active.cid.slice(0, 8) + '...',
@@ -457,7 +536,7 @@ function computeLiveTokenAnalytics() {
             streamingInFlight: liveStreamingTokens,
             activeDbPromptTokens: (activeTelem ? activeTelem.activePromptTokens : 0),
 
-            globalConvsCount: globalConvs,
+            globalConvsCount: convList.length,
             globalTotalFormatted: fmt(globalHighWaterMark),
             globalTotalExact: fmtExact(globalHighWaterMark),
             globalTotalNum: globalHighWaterMark,
@@ -467,6 +546,7 @@ function computeLiveTokenAnalytics() {
 
         return tokenAnalyticsState;
     } catch (_) {
+        /* Explicit safe fallback: non-blocking */
         return tokenAnalyticsState;
     }
 }

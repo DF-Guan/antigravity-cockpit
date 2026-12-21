@@ -1,8 +1,6 @@
-const fs = require('fs');
-const path = require('path');
 const vscode = require('vscode');
 const { getEffectiveLang } = require('./utils/i18n');
-const { liveQuotaState, fetchLiveQuota } = require('./services/quotaService');
+const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState } = require('./services/quotaService');
 const { liveSpeedState, updateLiveSpeedEngine, initSpeedEngineStorage } = require('./services/speedEngine');
 const { tokenAnalyticsState, computeLiveTokenAnalytics, initTokenScannerStorage } = require('./services/tokenScanner');
 const { initStatusBarItems, renderStatusBar } = require('./ui/statusBar');
@@ -11,12 +9,13 @@ const { showDashboard, updateDashboardIfOpen, showQuickOverview } = require('./u
 let refreshTimer;
 let speedTimer;
 let currentLang = 'auto';
+let lastQuotaFetchAt = 0;
+let wasStreaming = false;
 
 function activate(context) {
-    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.13';
+    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.15';
     console.log(`[Antigravity Private Cockpit] v${extVersion} 激活`);
 
-    // 🌟 1. 同步加载物理持久化高水位线 (彻底杜绝 Reload Window / 重启时的数值回退与闪烁)
     initTokenScannerStorage(context.globalState);
     initSpeedEngineStorage(context.globalState);
 
@@ -24,15 +23,12 @@ function activate(context) {
     computeLiveTokenAnalytics();
 
     const lastSavedState = context.globalState.get('agPrivateCockpit.lastLiveState', null);
-    if (lastSavedState && lastSavedState.gemini && lastSavedState.claude) {
-        Object.assign(liveQuotaState, lastSavedState);
-        liveQuotaState.isLoading = false;
+    if (lastSavedState) {
+        restoreSavedQuotaState(lastSavedState, liveQuotaState);
     }
 
-    // 1. 初始化状态栏槽位
     initStatusBarItems(context, 'agPrivateCockpit.openDashboard');
 
-    // 2. 注册核心交互指令
     context.subscriptions.push(
         vscode.commands.registerCommand('agPrivateCockpit.openDashboard', () => {
             showDashboard(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, (cmd) => {
@@ -45,6 +41,7 @@ function activate(context) {
         vscode.commands.registerCommand('agPrivateCockpit.quickOverview', () => {
             showQuickOverview(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, {
                 onOpenDashboard: () => vscode.commands.executeCommand('agPrivateCockpit.openDashboard'),
+                onOpenModelsDoc: () => vscode.commands.executeCommand('agPrivateCockpit.openModelsDoc'),
                 onToggleLang: () => setLanguage(context, currentLang === 'zh' ? 'en' : 'zh'),
                 onOpenSettings: () => vscode.commands.executeCommand('agPrivateCockpit.openNativeSettings'),
                 onRefresh: () => fetchAndRefresh(context, true)
@@ -62,7 +59,7 @@ function activate(context) {
         })
     );
 
-    // 3. 全局配置热监听
+    // Hot listeners: configuration & IDE color theme changes
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(e => {
             if (e.affectsConfiguration('agPrivateCockpit')) {
@@ -71,29 +68,43 @@ function activate(context) {
                     context.globalState.update('agPrivateCockpit.lang', currentLang);
                 }
                 restartAutoRefresh(context);
-                renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
+                renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
                 updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, true);
             }
         })
     );
 
-    renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
+    if (typeof vscode.window.onDidChangeActiveColorTheme === 'function') {
+        context.subscriptions.push(
+            vscode.window.onDidChangeActiveColorTheme(() => {
+                renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
+            })
+        );
+    }
+
+    renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
     fetchAndRefresh(context, false);
     restartAutoRefresh(context);
 
-    // 4. 1.5 秒 SQLite-WAL 亚秒级流速与智能低功耗感知定时器
+    // ⚡ Ultra-low-overhead velocity & incremental token loop (idle-throttled, zero UI flicker)
     let idleHeartbeatCount = 0;
     speedTimer = setInterval(() => {
         const speed = updateLiveSpeedEngine();
-        const isStreaming = speed && speed.isStreaming;
-        const isLanding = speed && speed.consecutiveIdleCount <= 2;
-        const hasDelta = speed && speed.hasPhysicalDelta;
+        const isStreaming = Boolean(speed && speed.isStreaming);
+        const isLanding = Boolean(speed && speed.consecutiveIdleCount <= 2);
+        const hasDelta = Boolean(speed && speed.hasPhysicalDelta);
 
-        // 🌟 智能节电与 I/O 降频：处于活跃流式、停止降落、物理有增量、或每 5 次心跳(约 7.5s) 时触发完整审计
-        if (isStreaming || isLanding || hasDelta || idleHeartbeatCount >= 4) {
+        // Immediately schedule a quota refresh right when a streaming burst completes
+        if (wasStreaming && !isStreaming) {
+            fetchAndRefresh(context, false);
+        }
+        wasStreaming = isStreaming;
+
+        // Only scan & push telemetry when active/landing/changed, or once every ~30s when deeply idle
+        if (isStreaming || isLanding || hasDelta || idleHeartbeatCount >= 19) {
             idleHeartbeatCount = 0;
             computeLiveTokenAnalytics();
-            renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
+            renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
             updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
         } else {
             idleHeartbeatCount++;
@@ -101,7 +112,6 @@ function activate(context) {
     }, 1500);
     context.subscriptions.push({ dispose: () => { if (speedTimer) clearInterval(speedTimer); } });
 
-    // 🌟 5. 导出核心生态公开 API (供外部脚本与自主 Agent 无需重复嗅探端口即可直接消费)
     return {
         getQuotaState: () => liveQuotaState,
         getSpeedState: () => liveSpeedState,
@@ -111,16 +121,29 @@ function activate(context) {
 }
 
 async function fetchAndRefresh(context, manual = false) {
+    const now = Date.now();
+    // Adaptive idle throttle: avoid spawning external `agy` subprocess every 15s when deeply idle
+    if (!manual && liveQuotaState.isLive && !liveSpeedState.isStreaming && !liveSpeedState.hasPhysicalDelta) {
+        const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
+        const configuredMs = Math.max(5, cfg.get('refreshIntervalSeconds', 15)) * 1000;
+        const idleMinInterval = Math.max(configuredMs, 45000);
+        if (lastQuotaFetchAt > 0 && (now - lastQuotaFetchAt) < idleMinInterval) {
+            return;
+        }
+    }
+
+    lastQuotaFetchAt = now;
     computeLiveTokenAnalytics();
     await fetchLiveQuota(context, liveSpeedState, tokenAnalyticsState);
-    renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
-    updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, true);
+    renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
+    // ⚡ In-place postMessage update ONLY — never tear down Webview DOM on background poll!
+    updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
 
     if (manual) {
         const isZh = currentLang === 'zh';
-        const statusText = liveQuotaState.isLive 
-            ? (isZh ? '🟢 原生实时数据同步成功' : '🟢 Native live quota synced') 
-            : (isZh ? '⚡ 配额已更新' : '⚡ Quota updated');
+        const statusText = liveQuotaState.isLive
+            ? (isZh ? '实时数据同步成功' : 'Native live quota synced')
+            : (isZh ? '配额已更新' : 'Quota updated');
         vscode.window.showInformationMessage(`[Antigravity Private Cockpit] ${statusText} (${liveQuotaState.lastSyncTime})`);
     }
 }
@@ -132,18 +155,20 @@ function restartAutoRefresh(context) {
     refreshTimer = setInterval(() => fetchAndRefresh(context, false), interval);
     if (context && !context._cockpitDisposeAdded) {
         context._cockpitDisposeAdded = true;
-        context.subscriptions.push({ dispose: () => { 
-            if (refreshTimer) clearInterval(refreshTimer); 
-        } });
+        context.subscriptions.push({
+            dispose: () => {
+                if (refreshTimer) clearInterval(refreshTimer);
+            }
+        });
     }
 }
 
 function setLanguage(context, lang) {
     currentLang = lang;
     context.globalState.update('agPrivateCockpit.lang', lang);
-    renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
+    renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
     updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, true);
-    vscode.window.showInformationMessage(lang === 'zh' ? '🌐 已切换至中文' : '🌐 Switched to English');
+    vscode.window.showInformationMessage(lang === 'zh' ? '已切换至中文' : 'Switched to English');
 }
 
 function deactivate() {

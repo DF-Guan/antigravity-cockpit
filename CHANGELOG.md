@@ -1,5 +1,40 @@
 # Change Log (更新日志)
 
+## [2.1.15] - 2026-12-20
+### Added
+- **📂 双代数据目录全自动兼容 (`~/.gemini/antigravity` + `~/.gemini/antigravity-ide`)**:
+  - `speedEngine.js` 与 `tokenScanner.js` 升级为双根目录自动探测，同时扫描新版 `~/.gemini/antigravity/` 与旧版 `~/.gemini/antigravity-ide/` 下的 `conversations/`（兼容 `.db` / `.db-wal` / `.pb`）与 `brain/`；
+  - 精确排除 `.system_generated/logs/chunks` 分片与 `transcript_full.jsonl` 重复字节计入，并支持纯 Brain 会话回退计量，彻底解决新版 Antigravity 活跃会话漏扫问题。
+- **🧠 智能型号族规范化与思考档位去重引擎 (`src/services/quotaService.js`)**:
+  - 新增 `canonicalizeModelEntry`、`normalizeModelCatalog`、`applyUserStatusResponse`、`applyQuotaSummaryResponse`、`restoreSavedQuotaState`，自动将多思考档位变体（`Low` / `Medium` / `High` / `Extra` / `XHigh` / `Max`）去重归并为官方型号族，并按旗舰优先级排序，彻底解决单模型多档位挤占展示槽位的问题；
+  - `fetchLiveQuota` 改为同步 `await queryUserStatus` 后再渲染与持久化，并在启动恢复缓存时校验 `schemaVersion`，防止升级后被旧版缓存中的过时模型列表回灌覆盖。
+- **📖 快捷总览官方模型文档直达**:
+  - 在 `agPrivateCockpit.quickOverview` 菜单中新增「官方模型与订阅说明」快捷入口，一键跳转 `https://antigravity.google/docs/models`。
+
+### Changed
+- **🚀 官方最新模型矩阵与订阅分层全链路对齐 (Dec 2026)**:
+  - 全链路严格对齐 `https://antigravity.google/docs/models` 官方展示名：**Gemini Neon**、**Gemini Carbon**、**Gemini Helium**、**Gemini Hydrogen**、**Orchestrator**（含 Enterprise 的 **Gemini Argon** / **3.8 / 3.7 / 3.6 Flash** / **3.1 Pro**），以及合作伙伴模型 **Claude Opus 5.5 (Thinking)** / **Claude Sonnet 5.5 (Thinking)**；
+  - 精准同步订阅分层说明：Free / Google AI Plus / 标准 Pro 试用默认 **Gemini Helium** & **Hydrogen**；付费 Pro / Ultra / Team / Enterprise 解锁 **Gemini Neon**、**Carbon**、**Orchestrator** 及合规/付费额度下的 **Claude 5.5**；移除 `package.json` 过时的 `gpt` 关键词并修正 `compactStatusBar` 描述。
+- **⚡ 极致性能优化：彻底消除主线程卡顿（扫描耗时 `864ms` → `6ms`，提速 144×）**:
+  - `tokenScanner.js` 引入会话级签名增量缓存与 SQLite 查询签名节流（避免每 1.5s 递归遍历 18 个历史会话并重复打开大型 `.db` 文件），`globalState` 写盘改为差量 + 8s 节流；
+  - `extension.js` 取消后台 15s 轮询对 Webview 的整页 HTML 销毁重建，全面切换为 `postMessage` 原位零闪烁热更新（含会话账本差量更新）；待机态自适应将 `agy` 进程轮询拉长至 45s，流式生成结束瞬间立即同步；
+  - `statusBar.js` 增加渲染签名差量对比，待机无变化时实现 0 冗余 IPC 更新。
+- **🎨 驾驶舱、状态栏与悬浮信息框全套视觉精进 (`Warm Precision Telemetry`)**:
+  - **状态栏浅/深主题自适应**：接入 `vscode.window.activeColorTheme` 热监听，彻底解决深色亮色值在浅色暖米状态栏发白对比度低的问题，与驾驶舱 100% 同色同源；
+  - **悬浮信息框精排版重构**：清除全部杂色 Emoji 与灰底反引号代码块胶囊，启用 `supportHtml` 与原生 Codicon/自定义品牌矢量图标，打造 4 列数字空格像素级对齐的双色极细进度条悬浮卡，兼容浅色暖米与深色主题对比度；
+  - **驾驶舱全视口容器适配**：基于 CSS `@container` 精准适配 `260px` 极窄侧边栏（自动精简图标按钮与堆叠账本）、`480px` 分屏与 `820px+` 宽屏编辑器，升级 `24px` 环形表盘与品牌微色图标托盘；
+  - 1:1 同步 `README.md` 与 `README_zh.md` 的 7 大核心支柱、全量 8 项配置表、6 项命令表及公开编程 API 示例，并重新生成核验 `assets/dashboard_preview_*.png`。
+
+### Fixed
+- **🎯 适配 Antigravity IDE 2.10+ 架构并彻底修复额度不一致 (`src/services/quotaService.js`, `src/utils/i18n.js`)**:
+  - 根因定位：Antigravity IDE `2.10.0+` 移除了旧版命令行 `--csrf_token` 语言服务并迁移至内置 `agy.exe`，导致旧版 `netstat` 嗅探静默失败并持续展示旧版缓存中的过时 Gemini 额度（`100% / 7天后`）；
+  - 升级 `quotaService.js` 优先通过官方 `agy usage --json`（自动定位 `~/.gemini/bin/agy(.exe)`，静默 `windowsHide: true`，防并发重入）直读实时配额池与组内模型清单，兼容 snake_case 字段（`remaining_fraction` / `reset_time`），并保留旧版 `netstat/lsof/ss` 作为 `< 2.10` 降级通道；
+  - 引入多分组优先级评分、主池保护、未知分组隔离与 `rawGroups` 透出，并扩展 `i18n.formatTime` 支持 `Resets in 4d 19h` 与无多余空格的中文倒计时格式。
+- **🛠️ 驾驶舱 Webview 渲染与交互缺陷修复**:
+  - 补全缺失的 `t.docShort`、`t.tierHelp`、`t.modelsNotice`、`t.modelsDocLink` 双语文案定义，彻底消除界面 `undefined`、未定义 CSS 变量、页脚双锁图标、英文会话列表中文残留与单位不一致问题。
+- **🧪 机械验证与真实载荷单元测试加固**:
+  - 在 `test/verify_feature_map.js` 中新增多档位模型识别去重、禁用模型过滤、旧缓存隔离、`RetrieveUserQuotaSummary` 载荷解析、双语 README 与 `package.json` 全配置/命令一致性及零陈旧文案回归断言。
+
 ## [2.1.14] - 2026-10-20
 ### Fixed
 - **🚀 激活日志版本动态化 (Dynamic Activation Version Logging)**:

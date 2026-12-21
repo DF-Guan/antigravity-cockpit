@@ -1,4 +1,3 @@
-//﻿​‌​​​​​‌​‌​‌​‌​‌​‌​‌​‌​​​‌​​‌​​​​​‌‌‌​‌​​‌​​​‌​​​‌​​​‌‌​​​‌​‌‌​‌​‌​​​‌‌‌​‌‌‌​‌​‌​‌‌​​​​‌​‌‌​‌‌‌​​‌‌‌‌‌​​​‌​‌​​‌‌​‌​​‌​​‌​‌​​​‌‌‌​​‌‌‌​‌​​​‌‌​​​​​​‌‌​‌‌​​​‌‌​​​‌​​‌‌​‌​​​‌‌​​​​‌​‌‌​​​‌‌​‌‌​​​‌‌​​‌‌​​​​​‌‌​​​‌​​​‌‌‌​​​​‌‌​​‌​​​​‌‌​​​​​‌‌​​​‌​​‌‌​​​​‌​​‌‌​​​‌​​‌‌​​‌​‍
 const vscode = require('vscode');
 
 function getEffectiveLang() {
@@ -12,14 +11,21 @@ function getEffectiveLang() {
 
 function formatTime(desc, isoResetTime) {
     if (desc) {
-        const match = desc.match(/refresh in\s+([^.]+)/i);
+        const match = desc.match(/(?:refresh(?:es)?|resets?)\s+in\s+([^.]+)/i);
         if (match) {
             const raw = match[1].trim();
-            let zh = raw.replace(/less than a minute/i, '不足1分钟')
-                        .replace(/days?/i, '天')
-                        .replace(/hours?/i, '小时')
-                        .replace(/minutes?/i, '分钟')
-                        .replace(/,\s*/g, ' ') + '后';
+            let zh = raw
+                .replace(/less than a minute/i, '不足1分钟')
+                .replace(/\bdays?\b/gi, '天')
+                .replace(/\bhours?\b/gi, '小时')
+                .replace(/\bminutes?\b|\bmins?\b/gi, '分钟')
+                .replace(/(\d+)\s*d\b/gi, '$1天')
+                .replace(/(\d+)\s*h\b/gi, '$1小时')
+                .replace(/(\d+)\s*m\b/gi, '$1分钟')
+                .replace(/,\s*/g, ' ')
+                .replace(/(\d+)\s+(天|小时|分钟)/g, '$1$2')
+                .replace(/\s+/g, ' ')
+                .trim() + '后';
             return { zh, en: 'in ' + raw };
         }
     }
@@ -31,8 +37,8 @@ function formatTime(desc, isoResetTime) {
             const days = Math.floor(totalMins / 1440);
             const hours = Math.floor((totalMins % 1440) / 60);
             const mins = totalMins % 60;
-            let zhParts = [];
-            let enParts = [];
+            const zhParts = [];
+            const enParts = [];
             if (days > 0) { zhParts.push(`${days}天`); enParts.push(`${days}d`); }
             if (hours > 0) { zhParts.push(`${hours}小时`); enParts.push(`${hours}h`); }
             if (mins > 0 && days === 0) { zhParts.push(`${mins}分钟`); enParts.push(`${mins}m`); }

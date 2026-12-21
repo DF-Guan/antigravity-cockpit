@@ -1,8 +1,8 @@
 {
   "name": "antigravity-cockpit",
   "displayName": "Antigravity Private Cockpit – 100% Offline AI Quota Monitor",
-  "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE. Zero telemetry, zero external network requests, zero token leaks. Real-time Gemini & Claude quota tracker with a gorgeous bilingual dashboard.",
-  "version": "2.1.14",
+  "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE & VS Code. Zero telemetry, zero external network requests, zero token leaks. Real-time Gemini & Claude quota tracker, physical token audit, and live velocity HUD.",
+  "version": "2.1.15",
   "publisher": "DF-Guan",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -22,8 +22,9 @@
     "quota",
     "gemini",
     "claude",
-    "gpt",
+    "orchestrator",
     "status-bar",
+    "token-speed",
     "cockpit",
     "security"
   ],
@@ -90,7 +91,7 @@
         "agPrivateCockpit.compactStatusBar": {
           "type": "boolean",
           "default": false,
-          "description": "Enable compact status bar mode to abbreviate model names (default: false)."
+          "description": "Enable compact status bar mode to hide 5h sprint indicators and show weekly quota only (default: false)."
         },
         "agPrivateCockpit.warningThreshold": {
           "type": "number",
@@ -129,7 +130,7 @@
         "agPrivateCockpit.showClaude": {
           "type": "boolean",
           "default": true,
-          "description": "Toggle Anthropic Claude & GPT quota visibility in the status bar (default: true)."
+          "description": "Toggle Anthropic Claude partner quota visibility in the status bar (default: true)."
         },
         "agPrivateCockpit.showTokenSpeed": {
           "type": "boolean",

@@ -32,45 +32,76 @@ function getLiveSpeedState() {
     return liveSpeedState;
 }
 
+function getAntigravityDataRoots(userHome) {
+    if (!userHome) return [];
+    const candidates = [
+        path.join(userHome, '.gemini', 'antigravity'),
+        path.join(userHome, '.gemini', 'antigravity-ide')
+    ];
+    return candidates.filter(root => {
+        try {
+            return fs.existsSync(root);
+        } catch (_) {
+            /* Explicit safe fallback: non-blocking */
+            return false;
+        }
+    });
+}
+
 function scanRealTimeConversationActivity() {
     const tStart = Date.now();
     try {
         const userHome = process.env.USERPROFILE || process.env.HOME || '';
-        const convDir = path.join(userHome, '.gemini', 'antigravity-ide', 'conversations');
-        const brainDir = path.join(userHome, '.gemini', 'antigravity-ide', 'brain');
+        const dataRoots = getAntigravityDataRoots(userHome);
         let latestMtime = 0;
         let totalBytes = 0;
 
-        if (fs.existsSync(convDir)) {
-            try {
-                const files = fs.readdirSync(convDir);
-                for (const f of files) {
-                    if (f.endsWith('.db-wal') || f.endsWith('.db')) {
-                        const p = path.join(convDir, f);
-                        try {
-                            const st = fs.statSync(p);
-                            if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
-                            totalBytes += st.size;
-                        } catch (_) { /* Explicit safe fallback: non-blocking */ }
-                    }
-                }
-            } catch (_) { /* Explicit safe fallback: non-blocking */ }
-        }
+        for (const root of dataRoots) {
+            const convDir = path.join(root, 'conversations');
+            const brainDir = path.join(root, 'brain');
 
-        if (fs.existsSync(brainDir)) {
-            try {
-                const convs = fs.readdirSync(brainDir);
-                for (const c of convs) {
-                    const lp = path.join(brainDir, c, '.system_generated', 'logs', 'transcript.jsonl');
-                    if (fs.existsSync(lp)) {
-                        try {
-                            const st = fs.statSync(lp);
-                            if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
-                            totalBytes += st.size;
-                        } catch (_) { /* Explicit safe fallback: non-blocking */ }
+            if (fs.existsSync(convDir)) {
+                try {
+                    const files = fs.readdirSync(convDir);
+                    for (const f of files) {
+                        if (f.endsWith('.db-wal') || f.endsWith('.db') || f.endsWith('.pb')) {
+                            const p = path.join(convDir, f);
+                            try {
+                                const st = fs.statSync(p);
+                                if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
+                                totalBytes += st.size;
+                            } catch (_) { /* Explicit safe fallback: non-blocking */ }
+                        }
                     }
-                }
-            } catch (_) { /* Explicit safe fallback: non-blocking */ }
+                } catch (_) { /* Explicit safe fallback: non-blocking */ }
+            }
+
+            if (fs.existsSync(brainDir)) {
+                try {
+                    const convs = fs.readdirSync(brainDir);
+                    for (const c of convs) {
+                        const logsDir = path.join(brainDir, c, '.system_generated', 'logs');
+                        const lp = path.join(logsDir, 'transcript.jsonl');
+                        const lpFull = path.join(logsDir, 'transcript_full.jsonl');
+                        let primaryCounted = false;
+                        if (fs.existsSync(lp)) {
+                            try {
+                                const st = fs.statSync(lp);
+                                if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
+                                totalBytes += st.size;
+                                primaryCounted = true;
+                            } catch (_) { /* Explicit safe fallback: non-blocking */ }
+                        }
+                        if (fs.existsSync(lpFull)) {
+                            try {
+                                const stFull = fs.statSync(lpFull);
+                                if (stFull.mtimeMs > latestMtime) latestMtime = stFull.mtimeMs;
+                                if (!primaryCounted) totalBytes += stFull.size;
+                            } catch (_) { /* Explicit safe fallback: non-blocking */ }
+                        }
+                    }
+                } catch (_) { /* Explicit safe fallback: non-blocking */ }
+            }
         }
 
         const now = Date.now();
@@ -113,8 +144,8 @@ function updateLiveSpeedEngine() {
         if (deltaBytes > 0) {
             // 真实物理磁盘增长微分测速：Protobuf + WAL 编码下，平均 1 Token ≈ 3.6 ~ 4.2 字节
             const rawTps = (deltaBytes / 3.8) / elapsedSec;
-            // 限制在合理物理模型流速范围 (70 ~ 290 Tokens/s)，覆盖 Gemini 3.8 Flash 与 Claude 极速
-            const clampedTps = Math.min(290, Math.max(70, rawTps));
+            // 限制在合理物理模型流速范围 (45 ~ 320 t/s)，覆盖 Gemini Neon/Carbon/Helium/Hydrogen 与 Claude 5.5
+            const clampedTps = Math.min(320, Math.max(45, rawTps));
             // 指数移动加权平滑 (EMA)，实现速度连续、物理平滑的毫秒级波动
             dynamicTps = prevCalculatedTps > 0 ? (prevCalculatedTps * 0.35 + clampedTps * 0.65) : clampedTps;
         } else {
@@ -176,6 +207,7 @@ module.exports = {
     liveSpeedState,
     getLiveSpeedState,
     getStreamingInFlightTokens,
+    getAntigravityDataRoots,
     scanRealTimeConversationActivity,
     updateLiveSpeedEngine,
     initSpeedEngineStorage

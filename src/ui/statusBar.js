@@ -3,6 +3,47 @@ const vscode = require('vscode');
 let sbGIcon, sbGWeekVal, sbG5h;
 let sbCIcon, sbCWeekVal, sbC5h;
 let sbSpeedIcon, sbSpeedVal;
+let lastRenderSignature = '';
+
+function isLightTheme() {
+    try {
+        const theme = vscode.window && vscode.window.activeColorTheme;
+        if (!theme) return false;
+        const kind = theme.kind;
+        const ctk = vscode.ColorThemeKind || { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 };
+        return kind === ctk.Light || kind === ctk.HighContrastLight;
+    } catch (_) {
+        /* Explicit safe fallback: default to dark palette */
+        return false;
+    }
+}
+
+function getThemePalette() {
+    if (isLightTheme()) {
+        return {
+            mode: 'light',
+            gemini: '#2563EB',
+            claude: '#C25532',
+            ok: '#15803D',
+            warn: '#B45309',
+            crit: '#DC2626',
+            muted: '#59534A',
+            track: '#9E9689',
+            speedActive: '#2563EB'
+        };
+    }
+    return {
+        mode: 'dark',
+        gemini: '#60A5FA',
+        claude: '#E07A57',
+        ok: '#4ADE80',
+        warn: '#FBBF24',
+        crit: '#F87171',
+        muted: '#9CA3AF',
+        track: '#3E4450',
+        speedActive: '#60A5FA'
+    };
+}
 
 function initStatusBarItems(context, onClickCommand) {
     sbGIcon    = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10000);
@@ -16,6 +57,7 @@ function initStatusBarItems(context, onClickCommand) {
     sbSpeedIcon = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 9994);
     sbSpeedVal  = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 9993);
 
+    lastRenderSignature = '';
     const allItems = [sbGIcon, sbGWeekVal, sbG5h, sbCIcon, sbCWeekVal, sbC5h, sbSpeedIcon, sbSpeedVal];
     allItems.forEach(item => {
         item.command = onClickCommand || 'agPrivateCockpit.openDashboard';
@@ -25,141 +67,245 @@ function initStatusBarItems(context, onClickCommand) {
 
 function getNumberAlertColor(pct, warnPct, critPct) {
     if (pct === null || pct === undefined) return undefined;
-    if (pct < critPct) return '#ef4444';
-    if (pct < warnPct) return '#f59e0b';
-    return '#3fb950';
+    const pal = getThemePalette();
+    if (pct < critPct) return pal.crit;
+    if (pct < warnPct) return pal.warn;
+    return pal.ok;
+}
+
+function compactModelLabel(name, stripPrefix) {
+    let s = String(name || '').replace(/\s*\(Thinking\)\s*/i, '').trim();
+    if (stripPrefix) {
+        s = s.replace(new RegExp(`^${stripPrefix}\\s+`, 'i'), '');
+    }
+    return s;
+}
+
+function compactResetText(raw, isZh) {
+    const s = String(raw || '').trim();
+    if (!s) return isZh ? '滚动刷新' : 'Rolling';
+    if (isZh) {
+        return s
+            .replace(/满额就绪\s*\(100%\s*充足\)/, '满额就绪')
+            .replace(/后$/, '');
+    }
+    return s
+        .replace(/Full\s*\(100%\s*Ready\)/i, 'Full')
+        .replace(/^in\s+/i, '')
+        .replace(/\s*days?,?\s*/gi, 'd ')
+        .replace(/\s*hours?,?\s*/gi, 'h ')
+        .replace(/\s*minutes?\b|\s*mins?\b/gi, 'm')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function renderHairlineBar(pct, fillColor, trackColor) {
+    const total = 14;
+    const val = (pct === null || pct === undefined) ? 0 : Math.max(0, Math.min(100, pct));
+    const filled = Math.round((val / 100) * total);
+    const empty = total - filled;
+    const filledStr = filled > 0 ? `<span style="color:${fillColor};">${'━'.repeat(filled)}</span>` : '';
+    const emptyStr = empty > 0 ? `<span style="color:${trackColor};">${'━'.repeat(empty)}</span>` : '';
+    return `${filledStr}${emptyStr}`;
+}
+
+function formatAlignedPct(pct, warnPct, critPct, pal) {
+    if (pct === null || pct === undefined) {
+        return `<span style="color:${pal.muted};">&#8199;--%</span>`;
+    }
+    const pad = pct < 10 ? '&#8199;&#8199;' : (pct < 100 ? '&#8199;' : '');
+    const text = `${pad}${pct}%`;
+    if (pct < critPct) return `<span style="color:${pal.crit};"><b>${text}</b></span>`;
+    if (pct < warnPct) return `<span style="color:${pal.warn};"><b>${text}</b></span>`;
+    return `<b>${text}</b>`;
 }
 
 function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalyticsState) {
     const isZh = lang === 'zh';
+    const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
+    const warnPct = cfg.get('warningThreshold', 50);
+    const critPct = cfg.get('criticalThreshold', 20);
+    const pal = getThemePalette();
+
     const tip = new vscode.MarkdownString();
     tip.isTrusted = true;
-
-    const gW = liveQuotaState.gemini.weeklyPercent !== null ? `${liveQuotaState.gemini.weeklyPercent}%` : '--%';
-    const g5 = liveQuotaState.gemini.fiveHourPercent !== null ? `${liveQuotaState.gemini.fiveHourPercent}%` : '--%';
-    const cW = liveQuotaState.claude.weeklyPercent !== null ? `${liveQuotaState.claude.weeklyPercent}%` : '--%';
-    const c5 = liveQuotaState.claude.fiveHourPercent !== null ? `${liveQuotaState.claude.fiveHourPercent}%` : '--%';
-
-    if (isZh) {
-        const liveBadgeZh = liveQuotaState.isLive ? '🟢 官方原生实时同频' : (liveQuotaState.isLoading ? '🔄 正在同步...' : '⚡ 本地连接就绪');
-        tip.appendMarkdown(`### 🛸 Antigravity 隐私配额驾驶舱
-
-`);
-        tip.appendMarkdown(`*最后同步: ${liveQuotaState.lastSyncTime} • 数据连接: ${liveBadgeZh}*
-
----
-`);
-        tip.appendMarkdown(`- 💎 **当前会话总吞吐: ${tokenAnalyticsState.activeTotalFormatted}** (\`${tokenAnalyticsState.activeTotalExact}\` Tokens) ｜ 📈 会话轮次: **${tokenAnalyticsState.activeRequests}**
-`);
-        tip.appendMarkdown(`- 📥 输入: **${tokenAnalyticsState.activeInputFormatted}** (\`${tokenAnalyticsState.activeInputExact}\`) ｜ ⚡ 前缀缓存: **${tokenAnalyticsState.activeCachedPercent}**
-`);
-        tip.appendMarkdown(`- 📤 输出: **${tokenAnalyticsState.activeOutputFormatted}** (\`${tokenAnalyticsState.activeOutputExact}\` 真实代码与思考)
-`);
-        tip.appendMarkdown(`- 🌐 **本机全局历史累计: ${tokenAnalyticsState.globalTotalFormatted}** (\`${tokenAnalyticsState.globalTotalExact}\` Tokens / 共 ${tokenAnalyticsState.globalConvsCount} 个会话)
-
----
-`);
-        tip.appendMarkdown(`✨ **Google Gemini 原生系列 (周周期 & 5h冲刺)**
-`);
-        tip.appendMarkdown(`- 7天周期剩余: **${gW}** ｜ 满额重置: \`${liveQuotaState.gemini.weeklyResetTimeZh}\`
-`);
-        tip.appendMarkdown(`- 5小时冲刺剩余: **${g5}** ｜ 状态/刷新: \`${liveQuotaState.gemini.fiveHourResetTimeZh}\`
-
-`);
-        tip.appendMarkdown(`🎭 **Anthropic Claude & GPT 系列 (周周期 & 5h冲刺)**
-`);
-        tip.appendMarkdown(`- 7天周期剩余: **${cW}** ｜ 满额重置: \`${liveQuotaState.claude.weeklyResetTimeZh}\`
-`);
-        tip.appendMarkdown(`- 5小时冲刺剩余: **${c5}** ｜ 状态/刷新: \`${liveQuotaState.claude.fiveHourResetTimeZh}\`
-
----
-`);
-        tip.appendMarkdown(`📖 **模型可用性与订阅权益说明**\n`);
-        tip.appendMarkdown(`各模型可用性严格由您的 Google Antigravity 订阅级别决定：\n- **Pro / Ultra / Enterprise**: 专享旗舰模型（如 **Gemini 4 Argon**、**Claude Opus 5.5**、**Gemini 3.1 Pro** 等）；\n- **Free / Plus**: 支持基础主流模型（如 **Gemini 3.8 Flash**、**GPT-OSS 120B**）。\n若无法切换至特定高阶模型，请参阅官方文档：\n👉 [Google Antigravity 官方支持模型文档 (https://antigravity.google/docs/models)](https://antigravity.google/docs/models)\n\n---\n`);
-        tip.appendMarkdown(`⚡ **实时流式响应测速**
-`);
-        tip.appendMarkdown(`- 🚀 **实时生成流速**: **${liveSpeedState.isStreaming ? liveSpeedState.currentTps + ' t/s (🟢 生成中)' : '0 t/s (💤 待机就绪)'}**
-`);
-        tip.appendMarkdown(`- 🏆 **历史爆发峰值**: **${liveSpeedState.peakTps} t/s**
-`);
-        tip.appendMarkdown(`- ⏱️ 本地 IPC 延迟: \`${liveSpeedState.latencyMs}ms\`
-
----
-`);
-        tip.appendMarkdown(`[🔄 刷新](command:agPrivateCockpit.refresh) | [🖥️ 打开驾驶舱](command:agPrivateCockpit.openDashboard) | [📖 官方模型说明](command:agPrivateCockpit.openModelsDoc) | [🌐 English](command:agPrivateCockpit.toggleLang) | [⚙️ 设置](command:agPrivateCockpit.openNativeSettings)`);
-    } else {
-        const liveBadgeEn = liveQuotaState.isLive ? '🟢 Native Live Synced' : (liveQuotaState.isLoading ? '🔄 Syncing...' : '⚡ Local Ready');
-        tip.appendMarkdown(`### 🛸 Antigravity Private Quota Cockpit
-
-`);
-        tip.appendMarkdown(`*Last sync: ${liveQuotaState.lastSyncTime} • Status: ${liveBadgeEn}*
-
----
-`);
-        tip.appendMarkdown(`- 💎 **Session Total: ${tokenAnalyticsState.activeTotalFormatted}** (\`${tokenAnalyticsState.activeTotalExact}\` Tokens) ｜ 📈 Turns: **${tokenAnalyticsState.activeRequests}**
-`);
-        tip.appendMarkdown(`- 📥 Input: **${tokenAnalyticsState.activeInputFormatted}** (\`${tokenAnalyticsState.activeInputExact}\`) ｜ ⚡ Cache: **${tokenAnalyticsState.activeCachedPercent}**
-`);
-        tip.appendMarkdown(`- 📤 Output: **${tokenAnalyticsState.activeOutputFormatted}** (\`${tokenAnalyticsState.activeOutputExact}\` Code & Traces)
-`);
-        tip.appendMarkdown(`- 🌐 **Machine Global Total: ${tokenAnalyticsState.globalTotalFormatted}** (\`${tokenAnalyticsState.globalTotalExact}\` Tokens / ${tokenAnalyticsState.globalConvsCount} sessions)
-
----
-`);
-        tip.appendMarkdown(`✨ **Google Gemini Suite (7-Day & 5h Windows)**
-`);
-        tip.appendMarkdown(`- 7-Day Limit Remaining: **${gW}** ｜ Reset: \`${liveQuotaState.gemini.weeklyResetTimeEn}\`
-`);
-        tip.appendMarkdown(`- 5-Hour Sprint: **${g5}** ｜ Status/Reset: \`${liveQuotaState.gemini.fiveHourResetTimeEn}\`
-
-`);
-        tip.appendMarkdown(`🎭 **Anthropic Claude & GPT Suite (7-Day & 5h Windows)**
-`);
-        tip.appendMarkdown(`- 7-Day Limit Remaining: **${cW}** ｜ Reset: \`${liveQuotaState.claude.weeklyResetTimeEn}\`
-`);
-        tip.appendMarkdown(`- 5-Hour Sprint: **${c5}** ｜ Status/Reset: \`${liveQuotaState.claude.fiveHourResetTimeEn}\`
-
----
-`);
-        tip.appendMarkdown(`📖 **Model Availability & Subscription Plans**\n`);
-        tip.appendMarkdown(`Model availability is strictly governed by your Google Antigravity plan:\n- **Pro / Ultra / Enterprise**: Exclusive flagships (e.g. **Gemini 4 Argon**, **Claude Opus 5.5**, **Gemini 3.1 Pro**);\n- **Free / Plus**: Mainstream models (e.g. **Gemini 3.8 Flash**, **GPT-OSS 120B**).\nTo verify your model tier eligibility, please visit:\n👉 [Google Antigravity Official Models Docs (https://antigravity.google/docs/models)](https://antigravity.google/docs/models)\n\n---\n`);
-        tip.appendMarkdown(`⚡ **Live Generation Velocity**
-`);
-        tip.appendMarkdown(`- 🚀 **Live Generation Speed**: **${liveSpeedState.isStreaming ? liveSpeedState.currentTps + ' t/s (🟢 Streaming)' : '0 t/s (💤 Idle)'}**
-`);
-        tip.appendMarkdown(`- 🏆 **Peak Burst Speed**: **${liveSpeedState.peakTps} t/s**
-`);
-        tip.appendMarkdown(`- ⏱️ Local Latency: \`${liveSpeedState.latencyMs}ms\`
-
----
-`);
-        tip.appendMarkdown(`[🔄 Refresh](command:agPrivateCockpit.refresh) | [🖥️ Dashboard](command:agPrivateCockpit.openDashboard) | [📖 Models Docs](command:agPrivateCockpit.openModelsDoc) | [🌐 中文](command:agPrivateCockpit.toggleLang) | [⚙️ Settings](command:agPrivateCockpit.openNativeSettings)`);
-    }
-    return tip;
-}
-
-function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsState) {
-    if (!sbGIcon || !sbGWeekVal || !sbG5h || !sbCIcon || !sbCWeekVal || !sbC5h || !sbSpeedIcon || !sbSpeedVal) return;
-
-    const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
-    const showGemini  = cfg.get('showGemini', true);
-    const showClaude  = cfg.get('showClaude', true);
-    const showSpeed   = cfg.get('showTokenSpeed', true);
-    const compact     = cfg.get('compactStatusBar', false);
-    const warnPct     = cfg.get('warningThreshold', 50);
-    const critPct     = cfg.get('criticalThreshold', 20);
+    tip.supportThemeIcons = true;
+    tip.supportHtml = true;
 
     const gW = liveQuotaState.gemini.weeklyPercent;
     const g5 = liveQuotaState.gemini.fiveHourPercent;
     const cW = liveQuotaState.claude.weeklyPercent;
     const c5 = liveQuotaState.claude.fiveHourPercent;
 
+    const pickBarColor = (pct, brandColor) => {
+        if (pct === null || pct === undefined) return pal.muted;
+        if (pct < critPct) return pal.crit;
+        if (pct < warnPct) return pal.warn;
+        return brandColor;
+    };
+
+    const gModelsArr = (liveQuotaState.geminiModels && liveQuotaState.geminiModels.length > 0)
+        ? liveQuotaState.geminiModels.slice(0, 5)
+        : ['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator'];
+    const cModelsArr = (liveQuotaState.claudeModels && liveQuotaState.claudeModels.length > 0)
+        ? liveQuotaState.claudeModels.slice(0, 3)
+        : ['Claude Opus 5.5 (Thinking)', 'Claude Sonnet 5.5 (Thinking)'];
+
+    const gModelsShort = gModelsArr.map(m => compactModelLabel(m, 'Gemini')).join(' · ');
+    const cModelsShort = cModelsArr.map(m => compactModelLabel(m, 'Claude')).join(' · ');
+
+    const gWReset = compactResetText(isZh ? liveQuotaState.gemini.weeklyResetTimeZh : liveQuotaState.gemini.weeklyResetTimeEn, isZh);
+    const g5Reset = compactResetText(isZh ? liveQuotaState.gemini.fiveHourResetTimeZh : liveQuotaState.gemini.fiveHourResetTimeEn, isZh);
+    const cWReset = compactResetText(isZh ? liveQuotaState.claude.weeklyResetTimeZh : liveQuotaState.claude.weeklyResetTimeEn, isZh);
+    const c5Reset = compactResetText(isZh ? liveQuotaState.claude.fiveHourResetTimeZh : liveQuotaState.claude.fiveHourResetTimeEn, isZh);
+
+    const gWCol = pickBarColor(gW, pal.gemini);
+    const g5Col = pickBarColor(g5, pal.gemini);
+    const cWCol = pickBarColor(cW, pal.claude);
+    const c5Col = pickBarColor(c5, pal.claude);
+
+    const title = isZh ? 'Antigravity 配额驾驶舱' : 'Antigravity Quota Cockpit';
+    const syncText = liveQuotaState.isLive
+        ? (isZh ? '实时同频' : 'Live')
+        : (liveQuotaState.isLoading ? (isZh ? '同步中' : 'Syncing') : (isZh ? '就绪' : 'Ready'));
+    const syncColor = liveQuotaState.isLive ? pal.ok : pal.muted;
+
+    const lbl7d = isZh ? '7 天额度' : 'Weekly';
+    const lbl5h = isZh ? '5 小时' : '5-Hour';
+    const dotSep = `<span style="color:${pal.muted};">&nbsp;&nbsp;·&nbsp;&nbsp;</span>`;
+
+    // Header
+    tip.appendMarkdown(
+        `$(dashboard) **${title}**&nbsp;&nbsp;&nbsp;` +
+        `<span style="color:${syncColor};">● ${syncText}</span>` +
+        `<span style="color:${pal.muted};">&nbsp;·&nbsp;${liveQuotaState.lastSyncTime}</span>\n\n`
+    );
+
+    tip.appendMarkdown(`---\n\n`);
+
+    // Google Gemini Block
+    tip.appendMarkdown(
+        `<span style="color:${pal.gemini};">$(gemini-icon)</span> **Google Gemini**  \n` +
+        `<span style="color:${pal.muted};">${gModelsShort}</span>\n\n`
+    );
+    tip.appendMarkdown(
+        `<table>` +
+        `<tr>` +
+        `<td><span style="color:${pal.muted};">${lbl7d}</span>&nbsp;&nbsp;&nbsp;</td>` +
+        `<td>${renderHairlineBar(gW, gWCol, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(gW, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td><span style="color:${gW >= 100 ? pal.ok : pal.muted};">${gWReset}</span></td>` +
+        `</tr>` +
+        `<tr>` +
+        `<td><span style="color:${pal.muted};">${lbl5h}</span>&nbsp;&nbsp;&nbsp;</td>` +
+        `<td>${renderHairlineBar(g5, g5Col, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(g5, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td><span style="color:${g5 >= 100 ? pal.ok : pal.muted};">${g5Reset}</span></td>` +
+        `</tr>` +
+        `</table>\n\n`
+    );
+
+    // Anthropic Claude Block
+    tip.appendMarkdown(
+        `<span style="color:${pal.claude};">$(claude-icon)</span> **Anthropic Claude**  \n` +
+        `<span style="color:${pal.muted};">${cModelsShort}</span>\n\n`
+    );
+    tip.appendMarkdown(
+        `<table>` +
+        `<tr>` +
+        `<td><span style="color:${pal.muted};">${lbl7d}</span>&nbsp;&nbsp;&nbsp;</td>` +
+        `<td>${renderHairlineBar(cW, cWCol, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(cW, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td><span style="color:${cW >= 100 ? pal.ok : pal.muted};">${cWReset}</span></td>` +
+        `</tr>` +
+        `<tr>` +
+        `<td><span style="color:${pal.muted};">${lbl5h}</span>&nbsp;&nbsp;&nbsp;</td>` +
+        `<td>${renderHairlineBar(c5, c5Col, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(c5, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td><span style="color:${c5 >= 100 ? pal.ok : pal.muted};">${c5Reset}</span></td>` +
+        `</tr>` +
+        `</table>\n\n`
+    );
+
+    tip.appendMarkdown(`---\n\n`);
+
+    // Compact Velocity & Session Telemetry
+    const speedCol = liveSpeedState.isStreaming ? pal.speedActive : pal.muted;
+    const speedVal = liveSpeedState.isStreaming ? `${liveSpeedState.currentTps} t/s` : '0 t/s';
+    const speedStateLbl = liveSpeedState.isStreaming ? (isZh ? '生成中' : 'Streaming') : (isZh ? '待机' : 'Idle');
+
+    if (isZh) {
+        tip.appendMarkdown(
+            `<span style="color:${speedCol};">$(zap)</span> **${speedVal}**&nbsp;&nbsp;` +
+            `<span style="color:${pal.muted};">${speedStateLbl} · 峰值 ${liveSpeedState.peakTps} t/s · ${liveSpeedState.latencyMs}ms</span>  \n` +
+            `<span style="color:${pal.muted};">$(database)</span> **${tokenAnalyticsState.activeTotalFormatted}**&nbsp;&nbsp;` +
+            `<span style="color:${pal.muted};">当前 ${tokenAnalyticsState.activeRequests}轮 · 输出 ${tokenAnalyticsState.activeOutputFormatted} · 全局 ${tokenAnalyticsState.globalTotalFormatted}</span>\n\n`
+        );
+        tip.appendMarkdown(`---\n\n`);
+        tip.appendMarkdown(
+            `[$(sync) 刷新](command:agPrivateCockpit.refresh)${dotSep}` +
+            `[$(dashboard) 驾驶舱](command:agPrivateCockpit.openDashboard)${dotSep}` +
+            `[$(book) 模型](command:agPrivateCockpit.openModelsDoc)${dotSep}` +
+            `[$(globe) EN](command:agPrivateCockpit.toggleLang)${dotSep}` +
+            `[$(settings-gear) 设置](command:agPrivateCockpit.openNativeSettings)`
+        );
+    } else {
+        tip.appendMarkdown(
+            `<span style="color:${speedCol};">$(zap)</span> **${speedVal}**&nbsp;&nbsp;` +
+            `<span style="color:${pal.muted};">${speedStateLbl} · Peak ${liveSpeedState.peakTps} t/s · ${liveSpeedState.latencyMs}ms</span>  \n` +
+            `<span style="color:${pal.muted};">$(database)</span> **${tokenAnalyticsState.activeTotalFormatted}**&nbsp;&nbsp;` +
+            `<span style="color:${pal.muted};">session · ${tokenAnalyticsState.activeRequests} turns · Out ${tokenAnalyticsState.activeOutputFormatted} · Global ${tokenAnalyticsState.globalTotalFormatted}</span>\n\n`
+        );
+        tip.appendMarkdown(`---\n\n`);
+        tip.appendMarkdown(
+            `[$(sync) Refresh](command:agPrivateCockpit.refresh)${dotSep}` +
+            `[$(dashboard) Dashboard](command:agPrivateCockpit.openDashboard)${dotSep}` +
+            `[$(book) Models](command:agPrivateCockpit.openModelsDoc)${dotSep}` +
+            `[$(globe) 中文](command:agPrivateCockpit.toggleLang)${dotSep}` +
+            `[$(settings-gear) Settings](command:agPrivateCockpit.openNativeSettings)`
+        );
+    }
+
+    return tip;
+}
+
+function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsState, force = false) {
+    if (!sbGIcon || !sbGWeekVal || !sbG5h || !sbCIcon || !sbCWeekVal || !sbC5h || !sbSpeedIcon || !sbSpeedVal) return;
+
+    const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
+    const showGemini = cfg.get('showGemini', true);
+    const showClaude = cfg.get('showClaude', true);
+    const showSpeed  = cfg.get('showTokenSpeed', true);
+    const compact    = cfg.get('compactStatusBar', false);
+    const warnPct    = cfg.get('warningThreshold', 50);
+    const critPct    = cfg.get('criticalThreshold', 20);
+    const pal        = getThemePalette();
+
+    const gW = liveQuotaState.gemini.weeklyPercent;
+    const g5 = liveQuotaState.gemini.fiveHourPercent;
+    const cW = liveQuotaState.claude.weeklyPercent;
+    const c5 = liveQuotaState.claude.fiveHourPercent;
+
+    // ⚡ Dirty-check signature: eliminates redundant StatusBar IPC broadcasts every 1.5s when idle
+    const sig = [
+        lang, pal.mode, showGemini, showClaude, showSpeed, compact, warnPct, critPct,
+        liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.lastSyncTime,
+        gW, g5, cW, c5,
+        liveQuotaState.gemini.weeklyResetTimeZh, liveQuotaState.gemini.fiveHourResetTimeZh,
+        liveQuotaState.claude.weeklyResetTimeZh, liveQuotaState.claude.fiveHourResetTimeZh,
+        liveSpeedState.isStreaming, liveSpeedState.currentTps, liveSpeedState.peakTps, liveSpeedState.latencyMs,
+        tokenAnalyticsState.activeTotalFormatted, tokenAnalyticsState.activeRequests, tokenAnalyticsState.globalTotalFormatted
+    ].join('|');
+
+    if (!force && sig === lastRenderSignature) return;
+    lastRenderSignature = sig;
+
     const tip = buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
 
     // 1. Google Gemini
     if (showGemini) {
         sbGIcon.text = `$(gemini-icon)`;
-        sbGIcon.color = '#38bdf8';
+        sbGIcon.color = pal.gemini;
         sbGIcon.tooltip = tip;
         sbGIcon.show();
 
@@ -172,7 +318,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
             sbG5h.hide();
         } else {
             const g5Str = g5 !== null ? `${g5}%` : (liveQuotaState.isLoading ? `...` : `--%`);
-            sbG5h.text = `(5h:${g5Str})`;
+            sbG5h.text = `(5h ${g5Str})`;
             sbG5h.color = getNumberAlertColor(g5, warnPct, critPct);
             sbG5h.tooltip = tip;
             sbG5h.show();
@@ -183,10 +329,10 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
         sbG5h.hide();
     }
 
-    // 2. Claude & GPT
+    // 2. Anthropic Claude
     if (showClaude) {
         sbCIcon.text = `$(claude-icon)`;
-        sbCIcon.color = '#da7756';
+        sbCIcon.color = pal.claude;
         sbCIcon.tooltip = tip;
         sbCIcon.show();
 
@@ -199,7 +345,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
             sbC5h.hide();
         } else {
             const c5Str = c5 !== null ? `${c5}%` : (liveQuotaState.isLoading ? `...` : `--%`);
-            sbC5h.text = `(5h:${c5Str})`;
+            sbC5h.text = `(5h ${c5Str})`;
             sbC5h.color = getNumberAlertColor(c5, warnPct, critPct);
             sbC5h.tooltip = tip;
             sbC5h.show();
@@ -213,16 +359,16 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     // 3. Speed
     if (showSpeed) {
         sbSpeedIcon.text = `$(zap)`;
-        sbSpeedIcon.color = liveSpeedState.isStreaming ? '#38bdf8' : '#8b949e';
+        sbSpeedIcon.color = liveSpeedState.isStreaming ? pal.speedActive : pal.muted;
         sbSpeedIcon.tooltip = tip;
         sbSpeedIcon.show();
 
         if (liveSpeedState.isStreaming) {
             sbSpeedVal.text = `${liveSpeedState.currentTps} t/s`;
-            sbSpeedVal.color = '#38bdf8';
+            sbSpeedVal.color = pal.speedActive;
         } else {
             sbSpeedVal.text = `0 t/s`;
-            sbSpeedVal.color = '#8b949e';
+            sbSpeedVal.color = pal.muted;
         }
         sbSpeedVal.tooltip = tip;
         sbSpeedVal.show();
@@ -236,5 +382,6 @@ module.exports = {
     initStatusBarItems,
     renderStatusBar,
     buildUnifiedTooltip,
-    getNumberAlertColor
+    getNumberAlertColor,
+    getThemePalette
 };

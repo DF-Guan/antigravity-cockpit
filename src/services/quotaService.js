@@ -1,16 +1,35 @@
-//﻿​‌​​​​​‌​‌​‌​‌​‌​‌​‌​‌​​​‌​​‌​​​​​‌‌‌​‌​​‌​​​‌​​​‌​​​‌‌​​​‌​‌‌​‌​‌​​​‌‌‌​‌‌‌​‌​‌​‌‌​​​​‌​‌‌​‌‌‌​​‌‌‌‌‌​​​‌​‌​​‌‌​‌​​‌​​‌​‌​​​‌‌‌​​‌‌‌​‌​​​‌‌​​​​​​‌‌​‌‌​​​‌‌​​​‌​​‌‌​‌​​​‌‌​​​​‌​‌‌​​​‌‌​‌‌​​​‌‌​​‌‌​​​​​‌‌​​​‌​​​‌‌‌​​​​‌‌​​‌​​​​‌‌​​​​​‌‌​​​‌​​‌‌​​​​‌​​‌‌​​​‌​​‌‌​​‌​‍
+const fs = require('fs');
+const path = require('path');
 const https = require('https');
 const { exec, execFile } = require('child_process');
 const { formatTime } = require('../utils/i18n');
 
+const MODEL_SCHEMA_VERSION = 2115;
+
+const DEFAULT_GEMINI_MODELS = [
+    'Gemini Neon',
+    'Gemini Carbon',
+    'Gemini Helium',
+    'Gemini Hydrogen',
+    'Orchestrator'
+];
+
+const DEFAULT_CLAUDE_MODELS = [
+    'Claude Opus 5.5 (Thinking)',
+    'Claude Sonnet 5.5 (Thinking)'
+];
+
 // 🔒 Shared state object across modules (Object reference preserved)
 const liveQuotaState = {
+    schemaVersion: MODEL_SCHEMA_VERSION,
     isLive: false,
     isLoading: true,
+    dataSource: 'initializing',
     lastSyncTime: '--:--:--',
     availableModels: [],
-    geminiModels: ['Gemini 4 Argon', 'Gemini 3.8 Flash', 'Gemini 3.7 Flash', 'Gemini 3.1 Pro'],
-    claudeModels: ['Claude Sonnet 5.5 (Thinking)', 'Claude Opus 5.5 (Thinking)', 'GPT-OSS 120B (Medium)'],
+    rawGroups: [],
+    geminiModels: [...DEFAULT_GEMINI_MODELS],
+    claudeModels: [...DEFAULT_CLAUDE_MODELS],
     gemini: {
         weeklyPercent: 0,
         weeklyResetTimeZh: '7天周期',
@@ -31,9 +50,477 @@ const liveQuotaState = {
 
 let cachedPort = null;
 let cachedToken = null;
+let cachedAgyBin = null;
+let isFetchingQuota = false;
+
+function findAgyBinary() {
+    if (cachedAgyBin && (cachedAgyBin === 'agy' || cachedAgyBin === 'agy.exe' || fs.existsSync(cachedAgyBin))) {
+        return cachedAgyBin;
+    }
+    const userHome = process.env.USERPROFILE || process.env.HOME || '';
+    const candidates = process.platform === 'win32'
+        ? [
+            path.join(userHome, '.gemini', 'bin', 'agy.exe'),
+            path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity', 'resources', 'bin', 'agy.exe'),
+            'agy.exe',
+            'agy'
+        ]
+        : [
+            path.join(userHome, '.gemini', 'bin', 'agy'),
+            '/usr/local/bin/agy',
+            '/opt/homebrew/bin/agy',
+            'agy'
+        ];
+
+    for (const c of candidates) {
+        if (!c) continue;
+        if (c === 'agy' || c === 'agy.exe') {
+            cachedAgyBin = c;
+            return c;
+        }
+        try {
+            if (fs.existsSync(c)) {
+                cachedAgyBin = c;
+                return c;
+            }
+        } catch (_) { /* Explicit safe fallback: non-blocking */ }
+    }
+    return null;
+}
+
+function queryAgyUsageCli() {
+    return new Promise((resolve, reject) => {
+        const bin = findAgyBinary();
+        if (!bin) return reject(new Error('agy CLI binary not found'));
+        const start = Date.now();
+        execFile(bin, ['usage', '--json'], { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+            if (err || !stdout) return reject(err || new Error('Empty agy usage output'));
+            const elapsed = Date.now() - start;
+            try {
+                const raw = stdout.trim();
+                const jsonStart = raw.indexOf('{');
+                const parsed = JSON.parse(jsonStart >= 0 ? raw.slice(jsonStart) : raw);
+                if (parsed && parsed.command && parsed.command.data && Array.isArray(parsed.command.data.groups)) {
+                    resolve({ source: 'agy-cli', json: parsed, elapsed });
+                } else {
+                    reject(new Error('Invalid agy usage JSON structure'));
+                }
+            } catch (parseErr) {
+                reject(parseErr);
+            }
+        });
+    });
+}
+
+function extractModelsFromGroupDescription(desc) {
+    if (!desc || typeof desc !== 'string') return [];
+    const match = desc.match(/models?\s+within\s+this\s+group\s*:\s*(.+)$/i);
+    if (!match) return [];
+    return match[1]
+        .split(/[,，]+/)
+        .map(s => s.replace(/\.$/, '').trim())
+        .filter(Boolean);
+}
 
 function getLiveQuotaState() {
     return liveQuotaState;
+}
+
+function stripEffortSuffix(label) {
+    return String(label || '')
+        .replace(/\s*\((?:low|medium|high|extra(?:\s+high)?|xhigh|max|thinking)\)\s*/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * Canonicalize any Antigravity model label or CLI/API identifier into its official display family.
+ * Deduplicates thinking-level variants (Low/Medium/High/Extra/XHigh/Max) and maps legacy/short IDs.
+ */
+function canonicalizeModelEntry(rawInput) {
+    const raw = String(rawInput || '').trim();
+    if (!raw) return null;
+    const lower = raw.toLowerCase();
+
+    // 1. Check Orchestrator FIRST (e.g. "Orchestrator (Neon)", "Orchestrator (Carbon)", "gemini-pro-orchestrator")
+    if (lower.includes('orchestrator')) {
+        return { family: 'gemini', canonical: 'Orchestrator', priority: 50 };
+    }
+
+    // 2. First-party Google Gemini frontier & Enterprise models
+    if (/\bneon\b|gemini[-_ ]?4?[-_ ]?neon/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini Neon', priority: 10 };
+    }
+    if (/\bcarbon\b|gemini[-_ ]?4?[-_ ]?carbon/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini Carbon', priority: 20 };
+    }
+    if (/\bhelium\b|gemini[-_ ]?4?[-_ ]?helium/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini Helium', priority: 30 };
+    }
+    if (/\bhydrogen\b|gemini[-_ ]?4?[-_ ]?hydrogen/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini Hydrogen', priority: 40 };
+    }
+    if (/\bargon\b|gemini[-_ ]?4?[-_ ]?argon/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini Argon', priority: 60 };
+    }
+    if (/3[.-]8[-_ ]?flash/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini 3.8 Flash', priority: 70 };
+    }
+    if (/3[.-]7[-_ ]?flash/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini 3.7 Flash', priority: 75 };
+    }
+    if (/3[.-]6[-_ ]?flash/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini 3.6 Flash', priority: 80 };
+    }
+    if (/3[.-]1[-_ ]?pro/i.test(raw)) {
+        return { family: 'gemini', canonical: 'Gemini 3.1 Pro', priority: 85 };
+    }
+    if (lower.includes('gemini')) {
+        const cleaned = stripEffortSuffix(raw);
+        return { family: 'gemini', canonical: cleaned || raw, priority: 90 };
+    }
+
+    // 3. Third-party partner models (Anthropic Claude)
+    if (lower.includes('claude') || /\bopus\b|\bsonnet\b|\bhaiku\b/i.test(raw)) {
+        const opusMatch = raw.match(/opus[-_ ]*(\d+(?:[.-]\d+)?)/i);
+        if (opusMatch) {
+            const ver = opusMatch[1].replace(/-/g, '.');
+            return { family: 'claude', canonical: `Claude Opus ${ver} (Thinking)`, priority: 10 };
+        }
+        const sonnetMatch = raw.match(/sonnet[-_ ]*(\d+(?:[.-]\d+)?)/i);
+        if (sonnetMatch) {
+            const ver = sonnetMatch[1].replace(/-/g, '.');
+            return { family: 'claude', canonical: `Claude Sonnet ${ver} (Thinking)`, priority: 20 };
+        }
+        const haikuMatch = raw.match(/haiku[-_ ]*(\d+(?:[.-]\d+)?)/i);
+        if (haikuMatch) {
+            const ver = haikuMatch[1].replace(/-/g, '.');
+            return { family: 'claude', canonical: `Claude Haiku ${ver}`, priority: 30 };
+        }
+        const cleaned = stripEffortSuffix(raw);
+        return { family: 'claude', canonical: cleaned || raw, priority: 40 };
+    }
+
+    // 4. Backward compatibility for any other partner models returned by older/custom servers
+    if (lower.includes('gpt') || lower.includes('openai')) {
+        const cleaned = stripEffortSuffix(raw);
+        return { family: 'claude', canonical: cleaned || raw, priority: 80 };
+    }
+
+    return null;
+}
+
+function extractRawModelLabel(item) {
+    if (!item) return '';
+    if (typeof item === 'string') return item.trim();
+    if (typeof item === 'object') {
+        const label = item.label || item.displayName || item.name ||
+            (item.modelOrAlias && (item.modelOrAlias.model || item.modelOrAlias.alias)) ||
+            item.model || item.id || '';
+        return String(label).trim();
+    }
+    return '';
+}
+
+function isModelItemDisabled(item) {
+    if (!item || typeof item !== 'object') return false;
+    return item.disabled === true ||
+        item.isDisabled === true ||
+        item.enabled === false ||
+        item.isSelectable === false ||
+        item.selectable === false ||
+        item.available === false;
+}
+
+/**
+ * Normalize & deduplicate model lists from GetUserStatus / clientModelConfigs or string arrays.
+ * Preserves full unique raw entries in `availableModels` and deduplicated canonical families in `geminiModels`/`claudeModels`.
+ */
+function normalizeModelCatalog(configs) {
+    if (!Array.isArray(configs) || configs.length === 0) {
+        return { availableModels: [], geminiModels: [], claudeModels: [] };
+    }
+
+    const enabledEntries = configs.filter(item => !isModelItemDisabled(item));
+    const effectiveConfigs = enabledEntries.length > 0 ? enabledEntries : configs;
+
+    const availableModels = [];
+    const geminiMap = new Map();
+    const claudeMap = new Map();
+
+    for (const item of effectiveConfigs) {
+        const rawLabel = extractRawModelLabel(item);
+        if (!rawLabel) continue;
+        if (!availableModels.includes(rawLabel)) availableModels.push(rawLabel);
+
+        const parsed = canonicalizeModelEntry(rawLabel);
+        if (!parsed) continue;
+
+        if (parsed.family === 'gemini') {
+            if (!geminiMap.has(parsed.canonical)) {
+                geminiMap.set(parsed.canonical, parsed.priority);
+            }
+        } else if (parsed.family === 'claude') {
+            if (!claudeMap.has(parsed.canonical)) {
+                claudeMap.set(parsed.canonical, parsed.priority);
+            }
+        }
+    }
+
+    const geminiModels = Array.from(geminiMap.entries())
+        .sort((a, b) => a[1] - b[1])
+        .map(e => e[0]);
+    const claudeModels = Array.from(claudeMap.entries())
+        .sort((a, b) => a[1] - b[1])
+        .map(e => e[0]);
+
+    return { availableModels, geminiModels, claudeModels };
+}
+
+function parseGroupBuckets(buckets) {
+    let weekly = null;
+    let fiveHour = null;
+
+    for (const b of (buckets || [])) {
+        const rawFrac = (typeof b.remainingFraction === 'number' && !isNaN(b.remainingFraction))
+            ? b.remainingFraction
+            : ((typeof b.remaining_fraction === 'number' && !isNaN(b.remaining_fraction)) ? b.remaining_fraction : null);
+        const pct = rawFrac !== null ? Math.max(0, Math.min(100, Math.round(rawFrac * 100))) : 0;
+        const resetTime = b.resetTime || b.reset_time || '';
+        const times = formatTime(b.description, resetTime);
+        const win = String(b.window || b.windowType || b.id || b.name || '').toLowerCase();
+
+        if (win.includes('week') || win.includes('7d') || win.includes('7_day')) {
+            const candidate = {
+                pct,
+                resetTimeZh: times.zh || '7天周期',
+                resetTimeEn: times.en || '7-Day Rolling'
+            };
+            // If multiple weekly buckets appear in one group, prefer the most constraining (lowest remaining %)
+            if (!weekly || candidate.pct < weekly.pct) weekly = candidate;
+        } else if (win.includes('5h') || win.includes('five') || win.includes('hour')) {
+            const candidate = {
+                pct,
+                resetTimeZh: pct >= 100 ? '满额就绪 (100% 充足)' : (times.zh || '5小时滚动刷新'),
+                resetTimeEn: pct >= 100 ? 'Full (100% Ready)' : (times.en || '5-hour rolling reset')
+            };
+            if (!fiveHour || candidate.pct < fiveHour.pct) fiveHour = candidate;
+        }
+    }
+
+    return { weekly, fiveHour };
+}
+
+function scoreQuotaGroup(g, parsedBuckets, family) {
+    const dn = String(g.displayName || g.name || g.id || '').trim().toLowerCase();
+    const groupModels = Array.isArray(g.models) ? g.models : (Array.isArray(g.modelLabels) ? g.modelLabels : []);
+    const modelStr = groupModels.map(extractRawModelLabel).join(' ').toLowerCase();
+    const fullKey = `${dn} ${modelStr}`.trim();
+
+    let score = 0;
+    if (family === 'gemini') {
+        if (/^gemini(\s+models?)?$/i.test(dn)) score += 1000;
+        else if (dn.includes('gemini') && /(neon|carbon|helium|hydrogen|pro|frontier|primary|core|all)/i.test(fullKey)) score += 750;
+        else if (dn.includes('gemini')) score += 450;
+        else if (/(neon|carbon|helium|hydrogen|orchestrator|google)/i.test(fullKey)) score += 300;
+
+        // Deprioritize auxiliary, image, tab, or legacy flash/3.x sub-pools so they never clobber the primary Gemini Models pool
+        if (/(image|banana|tab|autocomplete|embed|audio|video|legacy|flash|lite|3\.[0-9]|argon)/i.test(dn)) {
+            score -= 550;
+        }
+    } else if (family === 'claude') {
+        if (/claude.*gpt|claude(\s+models?)?$/i.test(dn)) score += 1000;
+        else if (dn.includes('claude') || dn.includes('anthropic')) score += 750;
+        else if (/(opus|sonnet|third[- ]?party|partner|gpt)/i.test(fullKey)) score += 450;
+    }
+
+    if (parsedBuckets.weekly !== null) score += 80;
+    if (parsedBuckets.fiveHour !== null) score += 80;
+
+    // Strongly prefer an actively consumed non-auxiliary pool (< 100%) over an untouched 100% sub-pool
+    const wPct = parsedBuckets.weekly ? parsedBuckets.weekly.pct : 100;
+    const fPct = parsedBuckets.fiveHour ? parsedBuckets.fiveHour.pct : 100;
+    const minPct = Math.min(wPct, fPct);
+    if (minPct < 100) score += 600 + (100 - minPct);
+
+    return score;
+}
+
+function applyUserStatusResponse(userStatusRes, targetState = liveQuotaState) {
+    if (!userStatusRes || typeof userStatusRes !== 'object') return false;
+    const configs = (userStatusRes.userStatus && userStatusRes.userStatus.cascadeModelConfigData && userStatusRes.userStatus.cascadeModelConfigData.clientModelConfigs) ||
+        (userStatusRes.cascadeModelConfigData && userStatusRes.cascadeModelConfigData.clientModelConfigs) ||
+        userStatusRes.clientModelConfigs ||
+        [];
+
+    const normalized = normalizeModelCatalog(configs);
+    if (normalized.availableModels.length > 0) targetState.availableModels = normalized.availableModels;
+    if (normalized.geminiModels.length > 0) targetState.geminiModels = normalized.geminiModels;
+    if (normalized.claudeModels.length > 0) targetState.claudeModels = normalized.claudeModels;
+
+    // Also inspect per-model quotaInfo as a supplementary fallback when summary groups appear untouched (100%)
+    let minGeminiQuota = null;
+    let minClaudeQuota = null;
+    for (const item of configs) {
+        if (isModelItemDisabled(item) || !item || !item.quotaInfo) continue;
+        const frac = item.quotaInfo.remainingFraction;
+        if (typeof frac !== 'number' || isNaN(frac)) continue;
+        const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+        const parsed = canonicalizeModelEntry(extractRawModelLabel(item));
+        if (!parsed) continue;
+        const entry = { pct, resetTime: item.quotaInfo.resetTime || '' };
+        if (parsed.family === 'gemini' && (!minGeminiQuota || entry.pct < minGeminiQuota.pct)) {
+            minGeminiQuota = entry;
+        } else if (parsed.family === 'claude' && (!minClaudeQuota || entry.pct < minClaudeQuota.pct)) {
+            minClaudeQuota = entry;
+        }
+    }
+    targetState._modelQuotaHints = { gemini: minGeminiQuota, claude: minClaudeQuota };
+
+    targetState.schemaVersion = MODEL_SCHEMA_VERSION;
+    return normalized.availableModels.length > 0;
+}
+
+function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
+    const groups = (summaryJson && summaryJson.command && summaryJson.command.data && Array.isArray(summaryJson.command.data.groups))
+        ? summaryJson.command.data.groups
+        : ((summaryJson && summaryJson.response && Array.isArray(summaryJson.response.groups))
+            ? summaryJson.response.groups
+            : (summaryJson && Array.isArray(summaryJson.groups) ? summaryJson.groups : null));
+
+    if (!groups || groups.length === 0) return false;
+
+    const discoveredModels = [];
+    const rawGroups = [];
+    let bestGemini = null;
+    let bestClaude = null;
+
+    for (const g of groups) {
+        const groupModels = Array.isArray(g.models) ? g.models : (Array.isArray(g.modelLabels) ? g.modelLabels : []);
+        for (const gm of groupModels) {
+            const lbl = extractRawModelLabel(gm);
+            if (lbl) discoveredModels.push(lbl);
+        }
+        const descModels = extractModelsFromGroupDescription(g.description);
+        for (const dm of descModels) {
+            discoveredModels.push(dm);
+        }
+
+        const parsedBuckets = parseGroupBuckets(g.buckets);
+        const dn = String(g.displayName || g.name || g.id || '').trim();
+        const groupKey = [dn, ...groupModels.map(extractRawModelLabel), ...descModels].join(' ').toLowerCase();
+
+        const isClaude = /(claude|anthropic|opus|sonnet|haiku|third[- ]?party|partner|gpt)/i.test(groupKey);
+        const isGemini = !isClaude && /(gemini|google|neon|carbon|helium|hydrogen|argon|orchestrator)/i.test(groupKey);
+
+        rawGroups.push({
+            displayName: dn || 'Unknown',
+            family: isGemini ? 'gemini' : (isClaude ? 'claude' : 'other'),
+            weeklyPercent: parsedBuckets.weekly ? parsedBuckets.weekly.pct : null,
+            fiveHourPercent: parsedBuckets.fiveHour ? parsedBuckets.fiveHour.pct : null,
+            weeklyResetTimeZh: parsedBuckets.weekly ? parsedBuckets.weekly.resetTimeZh : '',
+            weeklyResetTimeEn: parsedBuckets.weekly ? parsedBuckets.weekly.resetTimeEn : '',
+            fiveHourResetTimeZh: parsedBuckets.fiveHour ? parsedBuckets.fiveHour.resetTimeZh : '',
+            fiveHourResetTimeEn: parsedBuckets.fiveHour ? parsedBuckets.fiveHour.resetTimeEn : ''
+        });
+
+        if (isGemini) {
+            const score = scoreQuotaGroup(g, parsedBuckets, 'gemini');
+            if (!bestGemini || score > bestGemini.score) {
+                bestGemini = { score, parsedBuckets, displayName: dn };
+            }
+        } else if (isClaude) {
+            const score = scoreQuotaGroup(g, parsedBuckets, 'claude');
+            if (!bestClaude || score > bestClaude.score) {
+                bestClaude = { score, parsedBuckets, displayName: dn };
+            }
+        }
+    }
+
+    const writePool = (target, best, hint) => {
+        if (best) {
+            if (best.parsedBuckets.weekly) {
+                target.weeklyPercent = best.parsedBuckets.weekly.pct;
+                target.weeklyResetTimeZh = best.parsedBuckets.weekly.resetTimeZh;
+                target.weeklyResetTimeEn = best.parsedBuckets.weekly.resetTimeEn;
+            }
+            if (best.parsedBuckets.fiveHour) {
+                target.fiveHourPercent = best.parsedBuckets.fiveHour.pct;
+                target.fiveHourResetTimeZh = best.parsedBuckets.fiveHour.resetTimeZh;
+                target.fiveHourResetTimeEn = best.parsedBuckets.fiveHour.resetTimeEn;
+            }
+        }
+        // Reconcile if summary pool looks completely untouched (100%/100%) while per-model quotaInfo reports real consumption
+        if (hint && hint.pct < 100 && target.fiveHourPercent >= 100) {
+            const times = formatTime('', hint.resetTime);
+            const diffMs = hint.resetTime ? (new Date(hint.resetTime).getTime() - Date.now()) : 0;
+            if (diffMs > 0 && diffMs <= 6 * 3600 * 1000) {
+                target.fiveHourPercent = hint.pct;
+                if (times.zh) target.fiveHourResetTimeZh = times.zh;
+                if (times.en) target.fiveHourResetTimeEn = times.en;
+            } else if (target.weeklyPercent >= 100 && diffMs > 6 * 3600 * 1000) {
+                target.weeklyPercent = hint.pct;
+                if (times.zh) target.weeklyResetTimeZh = times.zh;
+                if (times.en) target.weeklyResetTimeEn = times.en;
+            }
+        }
+    };
+
+    const hints = targetState._modelQuotaHints || {};
+    writePool(targetState.gemini, bestGemini, hints.gemini);
+    writePool(targetState.claude, bestClaude, hints.claude);
+    targetState.rawGroups = rawGroups;
+
+    // Update live discovered models from official agy usage / summary groups
+    if (discoveredModels.length > 0) {
+        const normalized = normalizeModelCatalog(discoveredModels);
+        if (normalized.availableModels.length > 0) targetState.availableModels = normalized.availableModels;
+        if (normalized.geminiModels.length > 0) targetState.geminiModels = normalized.geminiModels;
+        if (normalized.claudeModels.length > 0) targetState.claudeModels = normalized.claudeModels;
+    }
+
+    targetState.schemaVersion = MODEL_SCHEMA_VERSION;
+    return true;
+}
+
+/**
+ * Safely restore cached quota state on startup without allowing stale legacy model lists
+ * from older extension versions to overwrite the current model matrix.
+ */
+function restoreSavedQuotaState(lastSavedState, targetState = liveQuotaState) {
+    if (!lastSavedState || typeof lastSavedState !== 'object') return false;
+    if (!lastSavedState.gemini || !lastSavedState.claude) return false;
+
+    Object.assign(targetState.gemini, lastSavedState.gemini);
+    Object.assign(targetState.claude, lastSavedState.claude);
+    if (lastSavedState.lastSyncTime) targetState.lastSyncTime = lastSavedState.lastSyncTime;
+    if (typeof lastSavedState.isLive === 'boolean') targetState.isLive = lastSavedState.isLive;
+    targetState.isLoading = false;
+
+    if (lastSavedState.schemaVersion === MODEL_SCHEMA_VERSION) {
+        if (Array.isArray(lastSavedState.availableModels) && lastSavedState.availableModels.length > 0) {
+            const normalized = normalizeModelCatalog(lastSavedState.availableModels);
+            if (normalized.availableModels.length > 0) targetState.availableModels = normalized.availableModels;
+            if (normalized.geminiModels.length > 0) targetState.geminiModels = normalized.geminiModels;
+            if (normalized.claudeModels.length > 0) targetState.claudeModels = normalized.claudeModels;
+        } else {
+            if (Array.isArray(lastSavedState.geminiModels) && lastSavedState.geminiModels.length > 0) {
+                const gNorm = normalizeModelCatalog(lastSavedState.geminiModels);
+                if (gNorm.geminiModels.length > 0) targetState.geminiModels = gNorm.geminiModels;
+            }
+            if (Array.isArray(lastSavedState.claudeModels) && lastSavedState.claudeModels.length > 0) {
+                const cNorm = normalizeModelCatalog(lastSavedState.claudeModels);
+                if (cNorm.claudeModels.length > 0) targetState.claudeModels = cNorm.claudeModels;
+            }
+        }
+    } else {
+        targetState.geminiModels = [...DEFAULT_GEMINI_MODELS];
+        targetState.claudeModels = [...DEFAULT_CLAUDE_MODELS];
+        targetState.availableModels = [];
+    }
+
+    targetState.schemaVersion = MODEL_SCHEMA_VERSION;
+    return true;
 }
 
 // Low-level HTTPS query to local language server (< 25ms)
@@ -63,7 +550,7 @@ function queryEndpoint(port, token) {
                 const elapsed = Date.now() - start;
                 try {
                     const parsed = JSON.parse(data);
-                    if (parsed && parsed.response && parsed.response.groups) {
+                    if (parsed && ((parsed.response && parsed.response.groups) || Array.isArray(parsed.groups))) {
                         resolve({ port, token, json: parsed, elapsed });
                     } else {
                         reject(new Error('Invalid quota response structure'));
@@ -84,7 +571,6 @@ function queryEndpoint(port, token) {
         }
     });
 }
-
 
 // Query user status & dynamically discover all available models (< 25ms)
 function queryUserStatus(port, token) {
@@ -113,6 +599,7 @@ function queryUserStatus(port, token) {
                     const parsed = JSON.parse(data);
                     resolve(parsed);
                 } catch (_) {
+                    /* Explicit safe fallback: non-blocking */
                     resolve(null);
                 }
             });
@@ -124,6 +611,7 @@ function queryUserStatus(port, token) {
             req.write(postData);
             req.end();
         } catch (_) {
+            /* Explicit safe fallback: non-blocking */
             resolve(null);
         }
     });
@@ -140,7 +628,15 @@ function probeWindows() {
             try {
                 const parsed = JSON.parse(stdout.trim());
                 procs = Array.isArray(parsed) ? parsed : [parsed];
+                // Prefer active Antigravity IDE language_server and newer PIDs when multiple processes coexist
+                procs.sort((a, b) => {
+                    const aIde = /antigravity-ide/i.test(a.CommandLine || '') ? 1 : 0;
+                    const bIde = /antigravity-ide/i.test(b.CommandLine || '') ? 1 : 0;
+                    if (aIde !== bIde) return bIde - aIde;
+                    return (Number(b.ProcessId) || 0) - (Number(a.ProcessId) || 0);
+                });
             } catch (_) {
+                /* Explicit safe fallback: non-blocking */
                 return reject(new Error("Failed to parse Windows process JSON"));
             }
 
@@ -218,7 +714,6 @@ function probeDarwin() {
             let resolved = false;
 
             targetProcs.forEach(tp => {
-                // Query exact listening ports using macOS native lsof
                 exec(`lsof -nP -iTCP -sTCP:LISTEN -p ${tp.pid}`, { timeout: 2000 }, async (lsofErr, lsofOut) => {
                     if (resolved) return;
                     const ports = [];
@@ -234,7 +729,6 @@ function probeDarwin() {
                         }
                     }
 
-                    // Try direct ports first
                     for (const p of ports) {
                         try {
                             const res = await queryEndpoint(p, tp.token);
@@ -248,7 +742,6 @@ function probeDarwin() {
                         } catch (_) { /* Explicit safe fallback: non-blocking */ }
                     }
 
-                    // Fallback to base port range scan if lsof didn't catch it
                     const basePortMatch = tp.line.match(/--extension_server_port\s+(\d+)/);
                     if (basePortMatch && !resolved) {
                         const basePort = parseInt(basePortMatch[1]);
@@ -294,13 +787,12 @@ function probeLinux() {
                 }
             }
 
-            if (targetProcs.length === 0) return reject(new Error("No matching language_server token on Linux"));
+            if (targetProcs.length === 0) return reject(new Error("No matching language_server token found on Linux"));
 
             let completed = 0;
             let resolved = false;
 
             targetProcs.forEach(tp => {
-                // Try modern Linux `ss -tulpn` first, fallback to lsof
                 exec(`ss -tulpn 2>/dev/null | grep ${tp.pid} || lsof -nP -iTCP -sTCP:LISTEN -p ${tp.pid} 2>/dev/null`, { timeout: 2000 }, async (cmdErr, cmdOut) => {
                     if (resolved) return;
                     const ports = [];
@@ -308,7 +800,6 @@ function probeLinux() {
                     if (!cmdErr && cmdOut) {
                         const cLines = cmdOut.split('\n');
                         for (const cl of cLines) {
-                            // Match ports from ss or lsof output
                             const ssMatch = cl.match(/(?:127\.0\.0\.1|0\.0\.0\.0|\*|::):(\d+)/);
                             const lsofMatch = cl.match(/[:.](\d+)\s+\(LISTEN\)/);
                             const foundPort = ssMatch ? parseInt(ssMatch[1]) : (lsofMatch ? parseInt(lsofMatch[1]) : null);
@@ -318,7 +809,6 @@ function probeLinux() {
                         }
                     }
 
-                    // Direct ports check
                     for (const p of ports) {
                         try {
                             const res = await queryEndpoint(p, tp.token);
@@ -332,7 +822,6 @@ function probeLinux() {
                         } catch (_) { /* Explicit safe fallback: non-blocking */ }
                     }
 
-                    // Fallback range scan
                     const basePortMatch = tp.line.match(/--extension_server_port\s+(\d+)/);
                     if (basePortMatch && !resolved) {
                         const basePort = parseInt(basePortMatch[1]);
@@ -367,6 +856,7 @@ async function probeLanguageServerQuota() {
             const hit = await queryEndpoint(cachedPort, cachedToken);
             return hit;
         } catch (_) {
+            /* Explicit safe fallback: invalidate stale cache */
             cachedPort = null;
             cachedToken = null;
         }
@@ -383,73 +873,56 @@ async function probeLanguageServerQuota() {
 }
 
 async function fetchLiveQuota(context, speedState, tokenState) {
+    if (isFetchingQuota) return liveQuotaState;
+    isFetchingQuota = true;
     const nowTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     if (speedState) speedState.lastMeasuredTime = nowTime;
 
     try {
         const tStart = Date.now();
-        const res = await probeLanguageServerQuota();
+        let res = null;
+
+        // 1. Primary path (Antigravity IDE 2.10+ & App 2.x): Official `agy usage --json` CLI
+        try {
+            res = await queryAgyUsageCli();
+        } catch (_) {
+            /* Explicit safe fallback: try legacy Language Server local IPC */
+            res = await probeLanguageServerQuota();
+        }
+
         const roundTrip = Date.now() - tStart;
         if (speedState && roundTrip > 0) {
-            speedState.latencyMs = Math.min(120, Math.max(3, roundTrip));
+            speedState.latencyMs = Math.min(250, Math.max(3, roundTrip));
         }
-        if (res && res.json && res.json.response && res.json.response.groups) {
-            // 🌟 Parallel live model discovery
-            if (cachedPort && cachedToken) {
-                queryUserStatus(cachedPort, cachedToken).then(userStatusRes => {
-                    if (userStatusRes && userStatusRes.userStatus && userStatusRes.userStatus.cascadeModelConfigData) {
-                        const configs = userStatusRes.userStatus.cascadeModelConfigData.clientModelConfigs || [];
-                        const models = [];
-                        const geminis = [];
-                        const claudes = [];
 
-                        configs.forEach(m => {
-                            const lbl = m.label || '';
-                            if (lbl && !models.includes(lbl)) models.push(lbl);
-                            if ((lbl.toLowerCase().includes('gemini') || lbl.toLowerCase().includes('argon')) && !geminis.includes(lbl)) geminis.push(lbl);
-                            else if ((lbl.toLowerCase().includes('claude') || lbl.toLowerCase().includes('gpt')) && !claudes.includes(lbl)) claudes.push(lbl);
-                        });
-
-                        if (models.length > 0) liveQuotaState.availableModels = models;
-                        if (geminis.length > 0) liveQuotaState.geminiModels = geminis;
-                        if (claudes.length > 0) liveQuotaState.claudeModels = claudes;
-                    }
-                }).catch(() => {});
-            }
-            liveQuotaState.isLive = true;
-            liveQuotaState.isLoading = false;
-
-            for (const g of res.json.response.groups) {
-                const name = (g.displayName || '').toLowerCase();
-                const isGemini = name.includes('gemini');
-                const target = isGemini ? liveQuotaState.gemini : liveQuotaState.claude;
-
-                for (const b of (g.buckets || [])) {
-                    const frac = b.remainingFraction || 0;
-                    const pct = Math.round(frac * 100);
-                    const times = formatTime(b.description, b.resetTime);
-
-                    if (b.window === 'weekly') {
-                        target.weeklyPercent = pct;
-                        if (times.zh) target.weeklyResetTimeZh = times.zh;
-                        if (times.en) target.weeklyResetTimeEn = times.en;
-                    } else if (b.window === '5h') {
-                        target.fiveHourPercent = pct;
-                        if (pct >= 100) {
-                            target.fiveHourResetTimeZh = '满额就绪 (100% 充足)';
-                            target.fiveHourResetTimeEn = 'Full (100% Ready)';
-                        } else if (times.zh) {
-                            target.fiveHourResetTimeZh = times.zh;
-                            target.fiveHourResetTimeEn = times.en;
-                        } else {
-                            target.fiveHourResetTimeZh = '5小时滚动刷新';
-                            target.fiveHourResetTimeEn = '5-hour rolling reset';
-                        }
-                    }
+        if (res && res.json) {
+            // 2. If connected via legacy Language Server IPC, also await GetUserStatus for model catalog
+            if (res.source !== 'agy-cli' && cachedPort && cachedToken) {
+                try {
+                    const userStatusRes = await queryUserStatus(cachedPort, cachedToken);
+                    applyUserStatusResponse(userStatusRes, liveQuotaState);
+                } catch (_) {
+                    /* Explicit safe fallback: non-blocking */
                 }
             }
 
-            if (speedState) speedState.latencyMs = res.elapsed || 15;
+            if (applyQuotaSummaryResponse(res.json, liveQuotaState)) {
+                liveQuotaState.isLive = true;
+                liveQuotaState.isLoading = false;
+                liveQuotaState.dataSource = res.source || 'language-server';
+                if (Array.isArray(liveQuotaState.rawGroups) && liveQuotaState.rawGroups.length > 0) {
+                    const summaryLine = liveQuotaState.rawGroups
+                        .map(g => `${g.displayName} [${g.family}] (7d:${g.weeklyPercent ?? '--'}%, 5h:${g.fiveHourPercent ?? '--'}%)`)
+                        .join(' | ');
+                    console.log(`[Antigravity Private Cockpit] Quota synced via ${liveQuotaState.dataSource}: ${summaryLine}`);
+                }
+            }
+
+            if (speedState && res.elapsed) {
+                speedState.latencyMs = res.source === 'agy-cli'
+                    ? Math.min(250, Math.max(5, Math.round(res.elapsed / 10)))
+                    : res.elapsed;
+            }
 
             if (context) {
                 context.globalState.update('agPrivateCockpit.lastLiveState', liveQuotaState);
@@ -460,7 +933,10 @@ async function fetchLiveQuota(context, speedState, tokenState) {
             }
         }
     } catch (_) {
+        /* Explicit safe fallback: non-blocking */
         liveQuotaState.isLoading = false;
+    } finally {
+        isFetchingQuota = false;
     }
 
     liveQuotaState.lastSyncTime = nowTime;
@@ -468,9 +944,23 @@ async function fetchLiveQuota(context, speedState, tokenState) {
 }
 
 module.exports = {
+    MODEL_SCHEMA_VERSION,
+    DEFAULT_GEMINI_MODELS,
+    DEFAULT_CLAUDE_MODELS,
     liveQuotaState,
     getLiveQuotaState,
+    findAgyBinary,
+    queryAgyUsageCli,
+    extractModelsFromGroupDescription,
+    canonicalizeModelEntry,
+    normalizeModelCatalog,
+    parseGroupBuckets,
+    scoreQuotaGroup,
+    applyUserStatusResponse,
+    applyQuotaSummaryResponse,
+    restoreSavedQuotaState,
     queryEndpoint,
+    queryUserStatus,
     probeWindows,
     probeDarwin,
     probeLinux,

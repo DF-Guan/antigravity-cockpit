@@ -14,25 +14,29 @@ const projectRoot = path.resolve(__dirname, '..');
 const docsDir = path.join(projectRoot, 'docs');
 const featureMapPath = path.join(docsDir, 'feature_map.md');
 
-// Mock vscode environment
+// Mock vscode environment (shared singleton reference so theme/config mutations propagate)
+const mockVscode = {
+    window: { 
+        createStatusBarItem: () => ({ show: () => {}, hide: () => {}, text: '', tooltip: '' }), 
+        showInformationMessage: () => {}, 
+        showQuickPick: () => Promise.resolve(),
+        createWebviewPanel: () => ({ webview: { html: '', onDidReceiveMessage: () => ({ dispose: () => {} }), postMessage: () => {} }, onDidDispose: () => ({ dispose: () => {} }), reveal: () => {} }),
+        activeColorTheme: { kind: 2 },
+        onDidChangeActiveColorTheme: () => ({ dispose: () => {} })
+    },
+    ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
+    StatusBarAlignment: { Right: 1, Left: 2 },
+    workspace: { getConfiguration: () => ({ get: (k, d) => d }), onDidChangeConfiguration: () => ({ dispose: () => {} }), workspaceFolders: [{ uri: { fsPath: path.join(projectRoot, '..', '..') } }] },
+    commands: { registerCommand: () => ({ dispose: () => {} }), executeCommand: () => {} },
+    env: { language: 'zh-CN' },
+    ViewColumn: { One: 1 },
+    MarkdownString: function() { this.isTrusted = true; this.value = ''; this.appendMarkdown = (s) => { this.value += s; }; }
+};
 const Module = require('module');
 const originalRequire = Module.prototype.require;
 Module.prototype.require = function(moduleName) {
     if (moduleName === 'vscode') {
-        return {
-            window: { 
-                createStatusBarItem: () => ({ show: () => {}, hide: () => {}, text: '', tooltip: '' }), 
-                showInformationMessage: () => {}, 
-                showQuickPick: () => Promise.resolve(),
-                createWebviewPanel: () => ({ webview: { html: '', onDidReceiveMessage: () => ({ dispose: () => {} }), postMessage: () => {} }, onDidDispose: () => ({ dispose: () => {} }), reveal: () => {} })
-            },
-            StatusBarAlignment: { Right: 1, Left: 2 },
-            workspace: { getConfiguration: () => ({ get: (k, d) => d }), onDidChangeConfiguration: () => ({ dispose: () => {} }), workspaceFolders: [{ uri: { fsPath: path.join(projectRoot, '..', '..') } }] },
-            commands: { registerCommand: () => ({ dispose: () => {} }), executeCommand: () => {} },
-            env: { language: 'zh-CN' },
-            ViewColumn: { One: 1 },
-            MarkdownString: function() { this.isTrusted = true; this.appendMarkdown = () => {}; }
-        };
+        return mockVscode;
     }
     return originalRequire.apply(this, arguments);
 };
@@ -113,7 +117,7 @@ try {
     const mockContext = {
         subscriptions: [],
         globalState: { get: () => null, update: () => {} },
-        extension: { packageJSON: { version: '2.1.14' } }
+        extension: { packageJSON: { version: '2.1.15' } }
     };
     const exportsApi = extension.activate(mockContext);
     assert(exportsApi && typeof exportsApi.getQuotaState === 'function' && typeof exportsApi.getSpeedState === 'function' && typeof exportsApi.getTokenAnalytics === 'function',
@@ -121,6 +125,265 @@ try {
     extension.deactivate();
 } catch (e) {
     assert(false, "FM-08 [Feature 6]: Extension Public API Exports", e.message);
+}
+
+// 8. Feature 7: Dual Data Root, Model Recognition & Copy/README Sync Invariants (v2.1.15)
+try {
+    const quotaService = require(path.join(projectRoot, 'src', 'services', 'quotaService'));
+    const speedEngine = require(path.join(projectRoot, 'src', 'services', 'speedEngine'));
+    const tokenScanner = require(path.join(projectRoot, 'src', 'services', 'tokenScanner'));
+    const statusBar = require(path.join(projectRoot, 'src', 'ui', 'statusBar'));
+    const dashboard = require(path.join(projectRoot, 'src', 'ui', 'dashboard'));
+
+    assert(typeof speedEngine.getAntigravityDataRoots === 'function',
+        "FM-10 [Feature 7]: Dual Antigravity Data Root Helper Exported", "getAntigravityDataRoots missing");
+    assert(Array.isArray(quotaService.liveQuotaState.geminiModels) &&
+        quotaService.liveQuotaState.geminiModels.includes('Gemini Neon') &&
+        quotaService.liveQuotaState.geminiModels.includes('Gemini Carbon') &&
+        quotaService.liveQuotaState.geminiModels.includes('Gemini Helium') &&
+        quotaService.liveQuotaState.geminiModels.includes('Gemini Hydrogen') &&
+        quotaService.liveQuotaState.geminiModels.includes('Orchestrator'),
+        "FM-11 [Feature 7]: Official Frontier Model Matrix Aligned", "geminiModels missing official Neon/Carbon/Helium/Hydrogen/Orchestrator");
+
+    // Verify thinking-level deduplication, Orchestrator precedence, CLI ID mapping & disabled filtering
+    const multiLevelConfigs = [
+        { label: 'Gemini Neon (High)' },
+        { label: 'Gemini Neon (XHigh)' },
+        { label: 'Gemini Neon (Medium)' },
+        { label: 'Gemini Neon (Low)' },
+        { label: 'Gemini Carbon (High)' },
+        { label: 'Gemini Helium (XHigh)' },
+        { label: 'gemini-4-hydrogen' },
+        { label: 'Orchestrator (Neon)' },
+        { label: 'Orchestrator (Carbon)' },
+        { label: 'Claude Opus 5.5 (Max)' },
+        { label: 'Claude Opus 5.5 (High)' },
+        { label: 'Claude Sonnet 5.5 (Medium)' },
+        { label: 'claude-sonnet-5-5-high' }
+    ];
+    const norm = quotaService.normalizeModelCatalog(multiLevelConfigs);
+    assert(
+        JSON.stringify(norm.geminiModels) === JSON.stringify(['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator']) &&
+        JSON.stringify(norm.claudeModels) === JSON.stringify(['Claude Opus 5.5 (Thinking)', 'Claude Sonnet 5.5 (Thinking)']) &&
+        norm.availableModels.length === 13,
+        "FM-12 [Feature 7]: Multi-Level Model Deduplication & Priority Ordering",
+        `Unexpected catalog: gemini=${JSON.stringify(norm.geminiModels)}, claude=${JSON.stringify(norm.claudeModels)}`
+    );
+
+    // Verify disabled model filtering (e.g. Free/Plus tier)
+    const freeTierNorm = quotaService.normalizeModelCatalog([
+        { label: 'Gemini Neon (High)', disabled: true },
+        { label: 'Gemini Carbon (High)', isSelectable: false },
+        { label: 'Gemini Helium (High)', disabled: false },
+        { label: 'Gemini Hydrogen (Medium)', disabled: false }
+    ]);
+    assert(
+        JSON.stringify(freeTierNorm.geminiModels) === JSON.stringify(['Gemini Helium', 'Gemini Hydrogen']),
+        "FM-13 [Feature 7]: Disabled Plan Model Filtering",
+        `Expected only enabled models, got ${JSON.stringify(freeTierNorm.geminiModels)}`
+    );
+
+    // Verify legacy globalState cache cannot resurrect outdated models
+    const isolatedState = {
+        schemaVersion: quotaService.MODEL_SCHEMA_VERSION,
+        isLive: false,
+        isLoading: true,
+        lastSyncTime: '--:--:--',
+        availableModels: [],
+        geminiModels: [...quotaService.DEFAULT_GEMINI_MODELS],
+        claudeModels: [...quotaService.DEFAULT_CLAUDE_MODELS],
+        gemini: { weeklyPercent: 0, weeklyResetTimeZh: '', weeklyResetTimeEn: '', fiveHourPercent: 0, fiveHourResetTimeZh: '', fiveHourResetTimeEn: '' },
+        claude: { weeklyPercent: 0, weeklyResetTimeZh: '', weeklyResetTimeEn: '', fiveHourPercent: 0, fiveHourResetTimeZh: '', fiveHourResetTimeEn: '' }
+    };
+    quotaService.restoreSavedQuotaState({
+        geminiModels: ['Gemini 4 Argon', 'Gemini 3.8 Flash'],
+        claudeModels: ['Claude Sonnet 4.6 (Thinking)', 'GPT-OSS 120B (Medium)'],
+        gemini: { weeklyPercent: 80, fiveHourPercent: 95 },
+        claude: { weeklyPercent: 60, fiveHourPercent: 100 },
+        lastSyncTime: '12:00:00'
+    }, isolatedState);
+    assert(
+        isolatedState.gemini.weeklyPercent === 80 &&
+        isolatedState.geminiModels.includes('Gemini Neon') &&
+        !isolatedState.geminiModels.includes('Gemini 4 Argon') &&
+        !isolatedState.claudeModels.some(m => m.includes('GPT-OSS') || m.includes('4.6')),
+        "FM-14 [Feature 7]: Legacy Cache Upgrade Isolation",
+        `Legacy models leaked into restored state: ${JSON.stringify(isolatedState.geminiModels)} / ${JSON.stringify(isolatedState.claudeModels)}`
+    );
+
+    // Verify RetrieveUserQuotaSummary multi-group selection (reproduces real-world secondary 100% Gemini group clobber bug)
+    const summaryOk = quotaService.applyQuotaSummaryResponse({
+        response: {
+            groups: [
+                {
+                    displayName: 'Gemini Models',
+                    buckets: [
+                        { window: 'WEEKLY', remainingFraction: 0.80, description: 'Resets in 4d 19h' },
+                        { window: '5H', remainingFraction: 0.84, description: 'Resets in 1h 58m' }
+                    ]
+                },
+                {
+                    displayName: 'Gemini 3 Flash',
+                    buckets: [
+                        { window: 'weekly', remainingFraction: 1.0, description: 'Resets in 7 days' },
+                        { window: '5h', remainingFraction: 1.0 }
+                    ]
+                },
+                {
+                    displayName: 'Claude and GPT models',
+                    buckets: [
+                        { window: 'weekly', remainingFraction: 0.50, description: 'Resets in 5d 2h' },
+                        { window: 'five_hour', remainingFraction: 1.0 }
+                    ]
+                },
+                {
+                    displayName: 'Tab Autocomplete',
+                    buckets: [
+                        { window: 'weekly', remainingFraction: 1.0 },
+                        { window: '5h', remainingFraction: 1.0 }
+                    ]
+                }
+            ]
+        }
+    }, isolatedState);
+    assert(
+        summaryOk &&
+        isolatedState.gemini.weeklyPercent === 80 &&
+        isolatedState.gemini.fiveHourPercent === 84 &&
+        isolatedState.gemini.weeklyResetTimeZh === '4天 19小时后' &&
+        isolatedState.gemini.fiveHourResetTimeZh === '1小时 58分钟后' &&
+        isolatedState.claude.weeklyPercent === 50 &&
+        isolatedState.claude.fiveHourPercent === 100 &&
+        Array.isArray(isolatedState.rawGroups) && isolatedState.rawGroups.length === 4,
+        "FM-15 [Feature 7]: Multi-Group Quota Selection & Resets-In Parsing",
+        `Unexpected parsed quota: gemini=${JSON.stringify(isolatedState.gemini)}, claude=${JSON.stringify(isolatedState.claude)}, rawGroups=${(isolatedState.rawGroups || []).length}`
+    );
+
+    const htmlZh = dashboard.renderDashboardHtml({}, quotaService.liveQuotaState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'zh');
+    const htmlEn = dashboard.renderDashboardHtml({}, quotaService.liveQuotaState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en');
+    assert(
+        !htmlZh.includes('undefined') && !htmlEn.includes('undefined') &&
+        !htmlZh.includes('var(--c-muted)') && !htmlZh.includes('transition: all') &&
+        !htmlZh.includes('Claude 4.6') && !htmlEn.includes('Claude 4.6') &&
+        !htmlZh.includes('GPT-OSS') && !htmlEn.includes('GPT-OSS') &&
+        htmlZh.includes('id="geminiModelsSub"') && htmlZh.includes('id="gStatusPill"') &&
+        htmlZh.includes('id="gWeekRing"') && htmlZh.includes('id="cWeekRing"') &&
+        htmlZh.includes('Gemini Neon') && htmlEn.includes('Orchestrator'),
+        "FM-16 [Feature 7]: Redesigned Dashboard HTML Integrity, Ring Gauges & Clean Copy",
+        "Dashboard HTML failed zero-undefined, SVG ring gauge, or clean-copy invariants"
+    );
+    assert(htmlZh.includes('antigravity.google/docs/models') && htmlEn.includes('antigravity.google/docs/models'),
+        "FM-17 [Feature 7]: Dashboard Official Models Docs Link Present", "Missing official models docs URL in Dashboard HTML");
+
+    const tipZh = statusBar.buildUnifiedTooltip('zh', quotaService.liveQuotaState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState);
+    const tipEn = statusBar.buildUnifiedTooltip('en', quotaService.liveQuotaState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState);
+    assert(
+        tipZh.supportThemeIcons === true && tipZh.supportHtml === true && tipZh.value &&
+        !tipZh.value.includes('undefined') && !tipZh.value.includes('Tokens/s') && !tipZh.value.includes('`') &&
+        !tipZh.value.includes('🛸') && tipZh.value.includes('Google Gemini') && tipZh.value.includes('Neon') && tipZh.value.includes('t/s') &&
+        tipEn.supportThemeIcons === true && tipEn.supportHtml === true && tipEn.value &&
+        !tipEn.value.includes('undefined') && !tipEn.value.includes('Tokens/s') && !tipEn.value.includes('`') &&
+        !tipEn.value.includes('🛸') && tipEn.value.includes('Google Gemini') && tipEn.value.includes('Neon') && tipEn.value.includes('t/s'),
+        "FM-18 [Feature 7]: Styled Hairline-Bar Tooltip ZH & EN Integrity (Zero Code-Box Clutter)",
+        "Tooltip failed HTML/Codicon/hairline-bar/zero-backtick invariants"
+    );
+
+    // Bidirectional README & package.json sync verification
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+    const readmeEn = fs.readFileSync(path.join(projectRoot, 'README.md'), 'utf8');
+    const readmeZh = fs.readFileSync(path.join(projectRoot, 'README_zh.md'), 'utf8');
+    const allConfigKeys = Object.keys((pkg.contributes && pkg.contributes.configuration && pkg.contributes.configuration.properties) || {});
+    const allCommandIds = ((pkg.contributes && pkg.contributes.commands) || []).map(c => c.command);
+    const missingInEn = [...allConfigKeys, ...allCommandIds].filter(k => !readmeEn.includes(k));
+    const missingInZh = [...allConfigKeys, ...allCommandIds].filter(k => !readmeZh.includes(k));
+    assert(
+        missingInEn.length === 0 && missingInZh.length === 0,
+        "FM-19 [Feature 7]: README & package.json Full Config/Command Sync",
+        `Missing in README.md: [${missingInEn.join(', ')}]; Missing in README_zh.md: [${missingInZh.join(', ')}]`
+    );
+
+    const stalePatterns = ['14 dynamic models', 'Claude 4.6', 'GPT-OSS', 'Gemini 4 Helium', 'Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen'];
+    const staleHits = [];
+    for (const pat of stalePatterns) {
+        if (readmeEn.includes(pat)) staleHits.push(`README.md:${pat}`);
+        if (readmeZh.includes(pat)) staleHits.push(`README_zh.md:${pat}`);
+    }
+    assert(
+        staleHits.length === 0 && !(pkg.keywords || []).includes('gpt'),
+        "FM-20 [Feature 7]: Zero Stale Model Copy Across Shipped Docs & Manifest",
+        `Found stale references: ${staleHits.join('; ')}`
+    );
+
+    // Verify real Antigravity IDE 2.10+ `agy usage --json` payload parsing (snake_case fields + group model descriptions)
+    const agyState = {
+        schemaVersion: quotaService.MODEL_SCHEMA_VERSION,
+        isLive: false,
+        isLoading: true,
+        lastSyncTime: '--:--:--',
+        availableModels: [],
+        rawGroups: [],
+        geminiModels: [],
+        claudeModels: [],
+        gemini: { weeklyPercent: 0, weeklyResetTimeZh: '', weeklyResetTimeEn: '', fiveHourPercent: 0, fiveHourResetTimeZh: '', fiveHourResetTimeEn: '' },
+        claude: { weeklyPercent: 0, weeklyResetTimeZh: '', weeklyResetTimeEn: '', fiveHourPercent: 0, fiveHourResetTimeZh: '', fiveHourResetTimeEn: '' }
+    };
+    const agyOk = quotaService.applyQuotaSummaryResponse({
+        status: 'SUCCESS',
+        command: {
+            name: 'usage',
+            data: {
+                groups: [
+                    {
+                        name: 'Gemini Models',
+                        description: 'Models within this group: Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen, Orchestrator (Neon), Orchestrator (Carbon)',
+                        buckets: [
+                            { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.7731, description: 'You have used some of your weekly limit, it will fully refresh in 4 days, 19 hours.', reset_time: '2026-12-26T02:30:54Z' },
+                            { id: 'gemini-5h', window: '5h', remaining_fraction: 0.7132, description: 'You have used some of your 5-hour limit, it will fully refresh in 1 hour, 44 minutes.', reset_time: '2026-12-21T08:54:16Z' }
+                        ]
+                    },
+                    {
+                        name: 'Claude and GPT models',
+                        description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+                        buckets: [
+                            { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5, description: 'You have used some of your weekly limit, it will fully refresh in 5 days, 2 hours.', reset_time: '2026-12-26T09:27:56Z' },
+                            { id: '3p-5h', window: '5h', remaining_fraction: 1 }
+                        ]
+                    }
+                ]
+            }
+        }
+    }, agyState);
+    assert(
+        agyOk &&
+        agyState.gemini.weeklyPercent === 77 &&
+        agyState.gemini.fiveHourPercent === 71 &&
+        agyState.gemini.weeklyResetTimeZh === '4天 19小时后' &&
+        agyState.gemini.fiveHourResetTimeZh === '1小时 44分钟后' &&
+        agyState.claude.weeklyPercent === 50 &&
+        agyState.claude.fiveHourPercent === 100 &&
+        JSON.stringify(agyState.geminiModels) === JSON.stringify(['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator']) &&
+        JSON.stringify(agyState.claudeModels) === JSON.stringify(['Claude Opus 5.5 (Thinking)', 'Claude Sonnet 5.5 (Thinking)']),
+        "FM-21 [Feature 7]: Official agy usage --json Payload & Group Model Extraction",
+        `Unexpected agy parse: gemini=${JSON.stringify(agyState.gemini)}, models=${JSON.stringify(agyState.geminiModels)} / ${JSON.stringify(agyState.claudeModels)}`
+    );
+
+    // Verify theme-aware statusBar palette & sub-50ms steady-state scanner latency
+    const vscodeMock = require('vscode');
+    vscodeMock.window.activeColorTheme = { kind: 1 }; // Light
+    const lightPal = statusBar.getThemePalette();
+    vscodeMock.window.activeColorTheme = { kind: 2 }; // Dark
+    const darkPal = statusBar.getThemePalette();
+    tokenScanner.computeLiveTokenAnalytics();
+    const tPerfStart = Date.now();
+    tokenScanner.computeLiveTokenAnalytics();
+    const scanElapsedMs = Date.now() - tPerfStart;
+    assert(
+        lightPal.mode === 'light' && lightPal.ok === '#15803D' && darkPal.mode === 'dark' && darkPal.ok === '#4ADE80' && scanElapsedMs < 80,
+        `FM-22 [Feature 7]: Theme-Aware StatusBar Palette & Fast Scanner (${scanElapsedMs}ms < 80ms)`,
+        `light=${lightPal.ok}, dark=${darkPal.ok}, scanElapsedMs=${scanElapsedMs}`
+    );
+} catch (e) {
+    assert(false, "FM-10..22 [Feature 7]: v2.1.15 Regression Invariants", e.message);
 }
 
 console.log("================================================================");

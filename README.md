@@ -12,7 +12,7 @@
 </div>
 
 > 🔒 **100% Pure Local & Offline AI Quota Monitor, Physical Token Audit, and Real-time Velocity Telemetry Cockpit.**  
-> Zero external network requests · Zero telemetry leaks · Millisecond netstat handshake · Native Gemini & Claude quota sync · Minimalist status bar HUD
+> Zero external network requests · Zero telemetry leaks · Cross-platform native port handshake · Native Gemini & Claude quota sync · Minimalist status bar HUD
 
 [🌐 **切换至中文文档 (README_zh.md)**](README_zh.md)
 
@@ -20,76 +20,117 @@
 
 ## 📸 Visual Preview
 
-### 📍 1. Compact Native Status Bar Telemetry
-> Official vector brand geometry · Independent digit coloring · Real-time physical velocity · Zero deadzone
+### 📍 1. Theme-Aware Status Bar HUD & Hairline-Bar Hover Tooltip
+> Official vector brand marks · Adaptive light & dark palette · Styled hairline-bar hover card · Live differential velocity (`t/s`)
 ![Status Bar Integration](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_en.png)
 
-### 🛸 2. Interactive Quota & Token Dashboard
-> 14 dynamic models discovery · Native quota synchronization · Factual SQLite-WAL Token audit
+### 🛸 2. Interactive Quota & Physical Token Dashboard
+> Warm Precision Telemetry · Responsive sidebar-to-widescreen layout · In-place zero-flicker live sync · Pure physical SQLite-WAL / Brain token audit
 ![Dashboard Preview](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_en.png)
 
 ---
 
-## 💎 6 Key Architectural Pillars
+## 💎 7 Key Architectural Pillars
 
 ### 1. 🔒 100% Offline & Private (Zero Outbound · Zero Telemetry)
-* **0 External Network Calls**: Absolutely zero requests to third-party or public APIs; all network activity is strictly confined to local loopback (`127.0.0.1`) IPC handshakes with the Language Server daemon;
-* **0 Telemetry & Analytics**: No tracking scripts, ping telemetry, Google Analytics, or remote log aggregators—100% physical privacy isolation;
-* **Zero Account Credentials Stored**: Does not request, access, or persist any Google account passwords or OAuth Refresh Tokens. Only stores the ephemeral local CSRF token in global state strictly for 127.0.0.1 loopback IPC authentication.
+* **0 External Network Calls**: Absolutely zero requests to third-party or cloud APIs; quota sync runs strictly via the local official `agy` CLI or `127.0.0.1` loopback IPC with the local Language Server;
+* **0 Telemetry & Analytics**: No tracking scripts, ping telemetry, analytics, or remote log aggregators—100% physical privacy isolation;
+* **Zero Account Credentials Stored**: Never requests or persists Google passwords or OAuth refresh tokens; legacy fallback only caches an ephemeral local CSRF token strictly for `127.0.0.1` loopback IPC.
 
-### 2. ⚡ Netstat-PID Instant Port Handshake Engine
-* **PID-Exact Network Table Mapping**: Captures real `LISTENING` ports of the Language Server daemon using `netstat -ano`;
-* **Zero Offset Failure**: Immune to large port offsets (+70), guaranteeing 100% instant sync in 30ms;
-* **Local In-Memory Cache**: Caches verified ports for sub-10ms subsequent polling.
+### 2. ⚡ Official `agy` CLI Sync + Legacy Port Handshake Engine
+* **Antigravity IDE 2.10+ & App 2.x First-Class Sync**: Reads real-time quota pools and active model lists directly via the official local `agy usage --json` CLI (`~/.gemini/bin/agy`) with zero credential scraping;
+* **Automatic Legacy Fallback (< 2.10)**: Falls back seamlessly to PID-exact native network table mapping (`netstat -ano` on Windows, `lsof` on macOS, `ss`/`lsof` on Linux) for older Language Server builds;
+* **Concurrency & Cache Protection**: Non-overlapping polling with schema-versioned cache migration so upgrades never resurrect stale quota or model entries.
 
 ### 3. ✨ Google Gemini Official Quota Live Sync (7-Day & 5h Windows)
-* **Flagship Priority Mapping**: Fully synchronized with `Gemini 4 Argon` (Pro / Ultra / Enterprise exclusive), `Gemini 3.8 Flash`, `Gemini 3.7 Flash`, and `Gemini 3.1 Pro` official pools;
-* **Second-Precision Countdown**: Exact countdown to quota reset times;
-* **3-Tier Adaptive Digit Color Alerts**: Green (Healthy), Yellow (Watch), Red (Critical).
+* **Official Model Matrix & Deduplication**: Synchronized with **Gemini Neon**, **Gemini Carbon**, **Gemini Helium**, **Gemini Hydrogen**, and **Orchestrator** (plus Enterprise models **Gemini Argon**, **Gemini 3.8 / 3.7 / 3.6 Flash**, and **Gemini 3.1 Pro**), automatically deduplicating thinking-level variants (`Low` / `Medium` / `High` / `Extra`) into clean canonical families;
+* **Second-Precision Countdown**: Exact countdown to weekly and 5-hour quota reset times;
+* **3-Tier Adaptive Digit Color Alerts**: Green (Optimal), Amber (Watch), Red (Low).
 
-### 4. 🎭 Anthropic Claude & GPT-OSS Quota Tracker
-* **Advanced Reasoning Model Coverage**: Fully synchronized with Claude Sonnet 5.5 (Thinking), Claude Opus 5.5 (Thinking), and GPT-OSS 120B pools;
-* **Dual Progress Bars**: 7-Day and 5-Hour sprint capacity bars for instant clarity;
-* **Native Status Indicator**: Seamless transitions between Optimal and Low Quota.
+### 4. 🎭 Anthropic Claude Partner Quota Tracker
+* **Partner Reasoning Model Coverage**: Synchronized with **Claude Opus 5.5 (Thinking)** and **Claude Sonnet 5.5 (Thinking)** partner quota pools, automatically deduplicated across thinking levels (`Low` / `Medium` / `High` / `Max`);
+* **Dual Progress Bars**: 7-Day and 5-Hour sprint capacity bars with live in-place updates;
+* **Adaptive Status Pill**: Seamless color-coded transitions between Optimal, Watch, and Low Quota.
 
 > ⚠️ **Special Notice on Model Availability & Subscription Tiers**:  
-> This extension monitors the physical quota pools provided by the local Language Server. **The specific models available in your IDE are strictly governed by your official Google Antigravity subscription plan** (Free / Google AI Plus / Google AI Pro / Google AI Ultra / Enterprise).  
-> For example:  
-> - **Google AI Pro / Ultra / Enterprise**: Exclusive access to top-tier reasoning flagships (e.g. **Gemini 4 Argon**, **Claude Opus 5.5**, and **Gemini 3.1 Pro**);  
-> - **Free / Google AI Plus**: Provides everyday frontier models (e.g. **Gemini 3.8 Flash** and **GPT-OSS 120B**, with Plus trial access to Claude).  
-> **If high-tier models such as Gemini 4 Argon or Claude Opus do not appear in your IDE model picker, this is strictly due to official Google subscription entitlement rules, not an extension defect or misleading claim.**  
-> Please consult the official model availability matrix: 👉 **[Google Antigravity Official Models & Plans Documentation](https://antigravity.google/docs/models)**
+> This extension monitors the physical quota pools exposed by the local Language Server. **The specific models available to you are strictly governed by your official Google Antigravity plan** (Free / Google AI Plus / Paid Google AI Pro / Google AI Ultra / Gemini Team Standard & Premium / Workspace PAYG / Gemini Enterprise):  
+> - **Free / Google AI Plus / Standard Google AI Pro Trial**: Includes **Gemini Helium** (default) and **Gemini Hydrogen**;  
+> - **Paid Google AI Pro (and eligible device trials) / Google AI Ultra**: Unlocks **Gemini Neon** (default), **Gemini Carbon**, **Orchestrator**, plus **Claude Opus 5.5 / Sonnet 5.5 (Thinking)** (non-trial paid Pro & Ultra);  
+> - **Gemini Team / Workspace PAYG / Gemini Enterprise**: Includes first-party **Gemini Neon**, **Gemini Carbon**, **Gemini Helium**, **Gemini Hydrogen**, and **Orchestrator** (Enterprise also adds **Gemini Argon**, **Gemini 3.8 / 3.7 / 3.6 Flash**, and **Gemini 3.1 Pro**; Claude models require administrator opt-in & PAYG credits).  
+> - *Note: Google Workspace Team plans and Workspace PAYG accounts use organization quotas or API-priced prepaid credits rather than consumer 5-hour / weekly reset buckets.*  
+> **If specific frontier or partner models do not appear in your picker, this reflects official plan entitlement rules rather than an extension defect.**  
+> Official model availability matrix: 👉 **[Google Antigravity Official Models & Plans Documentation](https://antigravity.google/docs/models)**
 
 ---
 
-### 5. 🎯 Active Session Isolation & Global Separation
-* **Single-Session Pure Audit**: Automatically targets the active session by filesystem timestamp;
-* **Global Aggregate Separation**: Independently displays machine-wide cumulative totals without mixing scopes;
-* **📁 Bottom-Anchored Session List**: Clean scrollable list positioned at the very bottom of the cockpit;
-* **Real-time Deletion Sync**: Deleting session files instantly updates local counts;
-* **One-Click Precision Toggle**: Switch between compact mode (`25.6M`) and exact integer format (`25,563,472`).
+### 5. 🎯 Active Session Isolation, Dual-Directory & Sub-10ms Fast Scanner
+* **Dual-Generation Data Root Support**: Automatically discovers and scans both `~/.gemini/antigravity/` and legacy `~/.gemini/antigravity-ide/` (`conversations/` `.db`/`.db-wal`/`.pb` & `brain/`), excluding duplicate `chunks/` and temporary media directories;
+* **Zero-Jank Signature-Cached Scanning**: Per-session signature caching and throttled SQLite queries cut steady-state scan time to ~`6ms` with zero UI freezes, paired with in-place Webview `postMessage` updates and dirty-checked Status Bar rendering;
+* **Single-Session Pure Audit**: Targets the active session by filesystem timestamp; the 4 sub-metric cards strictly isolate active session telemetry;
+* **Global Aggregate Separation**: Independently tracks machine-wide cumulative totals across all historical sessions without mixing scopes;
+* **📁 Bottom-Anchored Session Ledger & Real-time Deletion Sync**: Clean scrollable breakdown anchored at the bottom of the dashboard, adapting cleanly from narrow sidebars (`260px`) to widescreen editors (`820px+`);
+* **🔢 One-Click Precision Toggle**: Switch instantly between compact format (`25.6M`) and exact integer format (`25,563,472`).
 
-### 6. 🚀 Real Physical Differential Speed Engine (Gemini 3.8 / 3.7 Flash Velocity)
-* **Byte Differential Scanning**: Listens to SQLite-WAL byte differentials every 1.5 seconds;
-* **Live Velocity Waveform**: Captures burst generation speeds (150 ~ 180 t/s) and records peak speeds (226.8 t/s);
-* **Idle State Detection**: Smoothly resets to `0 t/s (💤 Standby Ready)` after 6.0s idle while preserving historical peak.
+### 6. 🚀 Real Physical Differential Velocity Engine (`t/s`)
+* **Byte Differential Sampling**: Samples local SQLite-WAL / Protobuf / `transcript.jsonl` physical byte differentials every 1.5 seconds with 35% inertia + 65% instant EMA smoothing;
+* **Smart Idle I/O Throttle**: Maintains 1.5s responsiveness during active streaming and landing, then automatically throttles idle polling while preserving instant wake-up on physical writes;
+* **Peak Burst Calibration**: Dynamically records and persists your real historical peak velocity (`t/s`) and smoothly lands at `0 t/s (Idle)` when idle.
+
+### 7. 🔌 Programmatic Public API for Agents & Tools
+To empower autonomous agents, CLI scripts, and companion extensions without duplicating port/token probing, this extension exports a read-only programmatic API on activation:
+
+```javascript
+const vscode = require('vscode');
+
+const cockpitExt = vscode.extensions.getExtension('DF-Guan.antigravity-cockpit');
+if (cockpitExt) {
+    const api = cockpitExt.isActive ? cockpitExt.exports : await cockpitExt.activate();
+
+    // 1. Live quota state (Gemini & Claude 7d / 5h remaining, reset times, normalized models)
+    const quota = api.getQuotaState();
+    console.log('Gemini 5h Remaining:', quota.gemini.fiveHourPercent + '%');
+    console.log('Claude 7d Remaining:', quota.claude.weeklyPercent + '%');
+
+    // 2. Live generation velocity & local IPC latency
+    const speed = api.getSpeedState();
+    console.log('Live TPS:', speed.currentTps, 'Peak:', speed.peakTps, 'Latency:', speed.latencyMs + 'ms');
+
+    // 3. Physical token audit state
+    const tokens = api.getTokenAnalytics();
+    console.log('Active Session Total:', tokens.activeTotalFormatted);
+
+    // 4. Force an immediate live refresh
+    await api.refresh();
+}
+```
 
 ---
 
 ## 🛠️ Configuration
 
-Customize the extension in VS Code / Antigravity IDE Settings (`agPrivateCockpit`):
+Customize the extension in Antigravity IDE / VS Code Settings (`agPrivateCockpit`):
 
 | Setting | Default | Description |
 | :--- | :---: | :--- |
 | `agPrivateCockpit.showGemini` | `true` | Show Google Gemini quota on status bar |
-| `agPrivateCockpit.showClaude` | `true` | Show Anthropic Claude quota on status bar |
-| `agPrivateCockpit.openModelsDoc` | *(Command)* | Quick command to open Google Antigravity official models documentation |
+| `agPrivateCockpit.showClaude` | `true` | Show Anthropic Claude partner quota on status bar |
 | `agPrivateCockpit.showTokenSpeed` | `true` | Show real-time Token generation velocity (`t/s`) |
-| `agPrivateCockpit.compactStatusBar` | `false` | Compact mode (icon + weekly quota only) |
-| `agPrivateCockpit.refreshIntervalSeconds` | `15` | Polling refresh interval in seconds (min 5s) |
-| `agPrivateCockpit.warningThreshold` | `50` | Yellow warning threshold percentage (%) |
+| `agPrivateCockpit.compactStatusBar` | `false` | Compact mode (hide 5h sprint indicator; show weekly quota only) |
+| `agPrivateCockpit.refreshIntervalSeconds` | `15` | Background polling interval in seconds (minimum 5s) |
+| `agPrivateCockpit.warningThreshold` | `50` | Amber warning threshold percentage (%) |
 | `agPrivateCockpit.criticalThreshold` | `20` | Red critical threshold percentage (%) |
+| `agPrivateCockpit.defaultLanguage` | `"auto"` | Display language (`auto` / `zh` / `en`) |
+
+## ⌨️ Commands
+
+| Command ID | Description |
+| :--- | :--- |
+| `agPrivateCockpit.openDashboard` | Open the interactive Quota & Token Dashboard |
+| `agPrivateCockpit.quickOverview` | Open Quick Pick Quota & Velocity Overview |
+| `agPrivateCockpit.refresh` | Force immediate quota refresh from Language Server |
+| `agPrivateCockpit.toggleLang` | Toggle dashboard & tooltip language (中 / EN) |
+| `agPrivateCockpit.openNativeSettings` | Open extension settings directly |
+| `agPrivateCockpit.openModelsDoc` | Open Google Antigravity official models & plans documentation |
 
 ---
 
