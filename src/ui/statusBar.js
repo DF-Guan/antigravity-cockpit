@@ -91,6 +91,7 @@ function compactResetText(raw, isZh) {
     }
     return s
         .replace(/Full\s*\(100%\s*Ready\)/i, 'Full')
+        .replace(/Locked by weekly limit/i, 'Locked by weekly')
         .replace(/^in\s+/i, '')
         .replace(/\s*days?,?\s*/gi, 'd ')
         .replace(/\s*hours?,?\s*/gi, 'h ')
@@ -99,8 +100,11 @@ function compactResetText(raw, isZh) {
         .trim();
 }
 
-function renderHairlineBar(pct, fillColor, trackColor) {
+function renderHairlineBar(pct, fillColor, trackColor, isDisabled = false) {
     const total = 14;
+    if (isDisabled) {
+        return `<span style="color:${trackColor};">${'━'.repeat(total)}</span>`;
+    }
     const val = (pct === null || pct === undefined) ? 0 : Math.max(0, Math.min(100, pct));
     const filled = Math.round((val / 100) * total);
     const empty = total - filled;
@@ -109,7 +113,10 @@ function renderHairlineBar(pct, fillColor, trackColor) {
     return `${filledStr}${emptyStr}`;
 }
 
-function formatAlignedPct(pct, warnPct, critPct, pal) {
+function formatAlignedPct(pct, warnPct, critPct, pal, isDisabled = false) {
+    if (isDisabled) {
+        return `<span style="color:${pal.muted};">&#8199;&#8199;--</span>`;
+    }
     if (pct === null || pct === undefined) {
         return `<span style="color:${pal.muted};">&#8199;--%</span>`;
     }
@@ -132,10 +139,15 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
     tip.supportThemeIcons = true;
     tip.supportHtml = true;
 
-    const gW = liveQuotaState.gemini.weeklyPercent;
-    const g5 = liveQuotaState.gemini.fiveHourPercent;
-    const cW = liveQuotaState.claude.weeklyPercent;
-    const c5 = liveQuotaState.claude.fiveHourPercent;
+    const gPool = liveQuotaState.gemini || {};
+    const cPool = liveQuotaState.claude || {};
+
+    const gW = gPool.weeklyPercent;
+    const g5 = gPool.fiveHourPercent;
+    const g5Locked = Boolean(gPool.fiveHourDisabled);
+    const cW = cPool.weeklyPercent;
+    const c5 = cPool.fiveHourPercent;
+    const c5Locked = Boolean(cPool.fiveHourDisabled);
 
     const pickBarColor = (pct, brandColor) => {
         if (pct === null || pct === undefined) return pal.muted;
@@ -154,10 +166,14 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
     const gModelsShort = gModelsArr.map(m => compactModelLabel(m, 'Gemini')).join(' · ');
     const cModelsShort = cModelsArr.map(m => compactModelLabel(m, 'Claude')).join(' · ');
 
-    const gWReset = compactResetText(isZh ? liveQuotaState.gemini.weeklyResetTimeZh : liveQuotaState.gemini.weeklyResetTimeEn, isZh);
-    const g5Reset = compactResetText(isZh ? liveQuotaState.gemini.fiveHourResetTimeZh : liveQuotaState.gemini.fiveHourResetTimeEn, isZh);
-    const cWReset = compactResetText(isZh ? liveQuotaState.claude.weeklyResetTimeZh : liveQuotaState.claude.weeklyResetTimeEn, isZh);
-    const c5Reset = compactResetText(isZh ? liveQuotaState.claude.fiveHourResetTimeZh : liveQuotaState.claude.fiveHourResetTimeEn, isZh);
+    const gWReset = compactResetText(isZh ? gPool.weeklyResetTimeZh : gPool.weeklyResetTimeEn, isZh);
+    const g5Reset = g5Locked
+        ? (isZh ? '受周限额锁定' : 'Locked by weekly')
+        : compactResetText(isZh ? gPool.fiveHourResetTimeZh : gPool.fiveHourResetTimeEn, isZh);
+    const cWReset = compactResetText(isZh ? cPool.weeklyResetTimeZh : cPool.weeklyResetTimeEn, isZh);
+    const c5Reset = c5Locked
+        ? (isZh ? '受周限额锁定' : 'Locked by weekly')
+        : compactResetText(isZh ? cPool.fiveHourResetTimeZh : cPool.fiveHourResetTimeEn, isZh);
 
     const gWCol = pickBarColor(gW, pal.gemini);
     const g5Col = pickBarColor(g5, pal.gemini);
@@ -165,14 +181,22 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
     const c5Col = pickBarColor(c5, pal.claude);
 
     const title = isZh ? 'Antigravity 配额驾驶舱' : 'Antigravity Quota Cockpit';
+    const isAgy = liveQuotaState.dataSource === 'agy-cli';
     const syncText = liveQuotaState.isLive
-        ? (isZh ? '实时同频' : 'Live')
+        ? (isZh ? (isAgy ? 'agy 实时同频' : '实时同频') : (isAgy ? 'agy Live' : 'Live'))
         : (liveQuotaState.isLoading ? (isZh ? '同步中' : 'Syncing') : (isZh ? '就绪' : 'Ready'));
     const syncColor = liveQuotaState.isLive ? pal.ok : pal.muted;
 
     const lbl7d = isZh ? '7 天额度' : 'Weekly';
     const lbl5h = isZh ? '5 小时' : '5-Hour';
     const dotSep = `<span style="color:${pal.muted};">&nbsp;&nbsp;·&nbsp;&nbsp;</span>`;
+
+    const gExhaustTag = (gW !== null && gW <= 0)
+        ? `&nbsp;&nbsp;<span style="color:${pal.crit};">● ${isZh ? '已耗尽' : 'Exhausted'}</span>`
+        : '';
+    const cExhaustTag = (cW !== null && cW <= 0)
+        ? `&nbsp;&nbsp;<span style="color:${pal.crit};">● ${isZh ? '已耗尽' : 'Exhausted'}</span>`
+        : '';
 
     // Header
     tip.appendMarkdown(
@@ -185,44 +209,44 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
 
     // Google Gemini Block
     tip.appendMarkdown(
-        `<span style="color:${pal.gemini};">$(gemini-icon)</span> **Google Gemini**  \n` +
+        `<span style="color:${pal.gemini};">$(gemini-icon)</span> **Google Gemini**${gExhaustTag}  \n` +
         `<span style="color:${pal.muted};">${gModelsShort}</span>\n\n`
     );
     tip.appendMarkdown(
         `<table>` +
         `<tr>` +
         `<td><span style="color:${pal.muted};">${lbl7d}</span>&nbsp;&nbsp;&nbsp;</td>` +
-        `<td>${renderHairlineBar(gW, gWCol, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
-        `<td align="right">${formatAlignedPct(gW, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td>${renderHairlineBar(gW, gWCol, pal.track, false)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(gW, warnPct, critPct, pal, false)}&nbsp;&nbsp;&nbsp;</td>` +
         `<td><span style="color:${gW >= 100 ? pal.ok : pal.muted};">${gWReset}</span></td>` +
         `</tr>` +
         `<tr>` +
         `<td><span style="color:${pal.muted};">${lbl5h}</span>&nbsp;&nbsp;&nbsp;</td>` +
-        `<td>${renderHairlineBar(g5, g5Col, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
-        `<td align="right">${formatAlignedPct(g5, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
-        `<td><span style="color:${g5 >= 100 ? pal.ok : pal.muted};">${g5Reset}</span></td>` +
+        `<td>${renderHairlineBar(g5, g5Col, pal.track, g5Locked)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(g5, warnPct, critPct, pal, g5Locked)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td><span style="color:${!g5Locked && g5 >= 100 ? pal.ok : pal.muted};">${g5Reset}</span></td>` +
         `</tr>` +
         `</table>\n\n`
     );
 
     // Anthropic Claude Block
     tip.appendMarkdown(
-        `<span style="color:${pal.claude};">$(claude-icon)</span> **Anthropic Claude**  \n` +
+        `<span style="color:${pal.claude};">$(claude-icon)</span> **Anthropic Claude**${cExhaustTag}  \n` +
         `<span style="color:${pal.muted};">${cModelsShort}</span>\n\n`
     );
     tip.appendMarkdown(
         `<table>` +
         `<tr>` +
         `<td><span style="color:${pal.muted};">${lbl7d}</span>&nbsp;&nbsp;&nbsp;</td>` +
-        `<td>${renderHairlineBar(cW, cWCol, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
-        `<td align="right">${formatAlignedPct(cW, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td>${renderHairlineBar(cW, cWCol, pal.track, false)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(cW, warnPct, critPct, pal, false)}&nbsp;&nbsp;&nbsp;</td>` +
         `<td><span style="color:${cW >= 100 ? pal.ok : pal.muted};">${cWReset}</span></td>` +
         `</tr>` +
         `<tr>` +
         `<td><span style="color:${pal.muted};">${lbl5h}</span>&nbsp;&nbsp;&nbsp;</td>` +
-        `<td>${renderHairlineBar(c5, c5Col, pal.track)}&nbsp;&nbsp;&nbsp;</td>` +
-        `<td align="right">${formatAlignedPct(c5, warnPct, critPct, pal)}&nbsp;&nbsp;&nbsp;</td>` +
-        `<td><span style="color:${c5 >= 100 ? pal.ok : pal.muted};">${c5Reset}</span></td>` +
+        `<td>${renderHairlineBar(c5, c5Col, pal.track, c5Locked)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td align="right">${formatAlignedPct(c5, warnPct, critPct, pal, c5Locked)}&nbsp;&nbsp;&nbsp;</td>` +
+        `<td><span style="color:${!c5Locked && c5 >= 100 ? pal.ok : pal.muted};">${c5Reset}</span></td>` +
         `</tr>` +
         `</table>\n\n`
     );
@@ -233,13 +257,20 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
     const speedCol = liveSpeedState.isStreaming ? pal.speedActive : pal.muted;
     const speedVal = liveSpeedState.isStreaming ? `${liveSpeedState.currentTps} t/s` : '0 t/s';
     const speedStateLbl = liveSpeedState.isStreaming ? (isZh ? '生成中' : 'Streaming') : (isZh ? '待机' : 'Idle');
+    const wsPrefix = tokenAnalyticsState.activeWorkspace ? `${tokenAnalyticsState.activeWorkspace} · ` : '';
+    const ctxPart = tokenAnalyticsState.activeContextNum > 0
+        ? (isZh ? `上下文 ${tokenAnalyticsState.activeContextFormatted} · ` : `Ctx ${tokenAnalyticsState.activeContextFormatted} · `)
+        : '';
+    const cachePart = tokenAnalyticsState.activeCachedPercent && tokenAnalyticsState.activeCachedPercent !== '0%'
+        ? (isZh ? `缓存 ${tokenAnalyticsState.activeCachedPercent}` : `${tokenAnalyticsState.activeCachedPercent} hit`)
+        : (isZh ? `输出 ${tokenAnalyticsState.activeOutputFormatted}` : `Out ${tokenAnalyticsState.activeOutputFormatted}`);
 
     if (isZh) {
         tip.appendMarkdown(
             `<span style="color:${speedCol};">$(zap)</span> **${speedVal}**&nbsp;&nbsp;` +
             `<span style="color:${pal.muted};">${speedStateLbl} · 峰值 ${liveSpeedState.peakTps} t/s · ${liveSpeedState.latencyMs}ms</span>  \n` +
             `<span style="color:${pal.muted};">$(database)</span> **${tokenAnalyticsState.activeTotalFormatted}**&nbsp;&nbsp;` +
-            `<span style="color:${pal.muted};">当前 ${tokenAnalyticsState.activeRequests}轮 · 输出 ${tokenAnalyticsState.activeOutputFormatted} · 全局 ${tokenAnalyticsState.globalTotalFormatted}</span>\n\n`
+            `<span style="color:${pal.muted};">${wsPrefix}${ctxPart}${cachePart} · 全局 ${tokenAnalyticsState.globalTotalFormatted}</span>\n\n`
         );
         tip.appendMarkdown(`---\n\n`);
         tip.appendMarkdown(
@@ -254,7 +285,7 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
             `<span style="color:${speedCol};">$(zap)</span> **${speedVal}**&nbsp;&nbsp;` +
             `<span style="color:${pal.muted};">${speedStateLbl} · Peak ${liveSpeedState.peakTps} t/s · ${liveSpeedState.latencyMs}ms</span>  \n` +
             `<span style="color:${pal.muted};">$(database)</span> **${tokenAnalyticsState.activeTotalFormatted}**&nbsp;&nbsp;` +
-            `<span style="color:${pal.muted};">session · ${tokenAnalyticsState.activeRequests} turns · Out ${tokenAnalyticsState.activeOutputFormatted} · Global ${tokenAnalyticsState.globalTotalFormatted}</span>\n\n`
+            `<span style="color:${pal.muted};">${wsPrefix}${ctxPart}${cachePart} · Global ${tokenAnalyticsState.globalTotalFormatted}</span>\n\n`
         );
         tip.appendMarkdown(`---\n\n`);
         tip.appendMarkdown(
@@ -283,18 +314,22 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
     const gW = liveQuotaState.gemini.weeklyPercent;
     const g5 = liveQuotaState.gemini.fiveHourPercent;
+    const g5Locked = Boolean(liveQuotaState.gemini.fiveHourDisabled);
     const cW = liveQuotaState.claude.weeklyPercent;
     const c5 = liveQuotaState.claude.fiveHourPercent;
+    const c5Locked = Boolean(liveQuotaState.claude.fiveHourDisabled);
 
     // ⚡ Dirty-check signature: eliminates redundant StatusBar IPC broadcasts every 1.5s when idle
     const sig = [
         lang, pal.mode, showGemini, showClaude, showSpeed, compact, warnPct, critPct,
-        liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.lastSyncTime,
-        gW, g5, cW, c5,
+        liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.dataSource, liveQuotaState.lastSyncTime,
+        gW, g5, g5Locked, cW, c5, c5Locked,
         liveQuotaState.gemini.weeklyResetTimeZh, liveQuotaState.gemini.fiveHourResetTimeZh,
         liveQuotaState.claude.weeklyResetTimeZh, liveQuotaState.claude.fiveHourResetTimeZh,
         liveSpeedState.isStreaming, liveSpeedState.currentTps, liveSpeedState.peakTps, liveSpeedState.latencyMs,
-        tokenAnalyticsState.activeTotalFormatted, tokenAnalyticsState.activeRequests, tokenAnalyticsState.globalTotalFormatted
+        tokenAnalyticsState.activeTotalFormatted, tokenAnalyticsState.activeWorkspace,
+        tokenAnalyticsState.activeContextFormatted, tokenAnalyticsState.activeCachedPercent,
+        tokenAnalyticsState.globalTotalFormatted
     ].join('|');
 
     if (!force && sig === lastRenderSignature) return;
@@ -316,6 +351,11 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
         if (compact) {
             sbG5h.hide();
+        } else if (g5Locked) {
+            sbG5h.text = `(5h --)`;
+            sbG5h.color = pal.muted;
+            sbG5h.tooltip = tip;
+            sbG5h.show();
         } else {
             const g5Str = g5 !== null ? `${g5}%` : (liveQuotaState.isLoading ? `...` : `--%`);
             sbG5h.text = `(5h ${g5Str})`;
@@ -343,6 +383,11 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
         if (compact) {
             sbC5h.hide();
+        } else if (c5Locked) {
+            sbC5h.text = `(5h --)`;
+            sbC5h.color = pal.muted;
+            sbC5h.tooltip = tip;
+            sbC5h.show();
         } else {
             const c5Str = c5 !== null ? `${c5}%` : (liveQuotaState.isLoading ? `...` : `--%`);
             sbC5h.text = `(5h ${c5Str})`;

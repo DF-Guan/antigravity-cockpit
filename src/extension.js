@@ -1,6 +1,6 @@
 const vscode = require('vscode');
 const { getEffectiveLang } = require('./utils/i18n');
-const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState } = require('./services/quotaService');
+const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState, refreshPoolLiveCountdowns } = require('./services/quotaService');
 const { liveSpeedState, updateLiveSpeedEngine, initSpeedEngineStorage } = require('./services/speedEngine');
 const { tokenAnalyticsState, computeLiveTokenAnalytics, initTokenScannerStorage } = require('./services/tokenScanner');
 const { initStatusBarItems, renderStatusBar } = require('./ui/statusBar');
@@ -13,7 +13,7 @@ let lastQuotaFetchAt = 0;
 let wasStreaming = false;
 
 function activate(context) {
-    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.15';
+    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.16';
     console.log(`[Antigravity Private Cockpit] v${extVersion} 激活`);
 
     initTokenScannerStorage(context.globalState);
@@ -31,11 +31,14 @@ function activate(context) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('agPrivateCockpit.openDashboard', () => {
-            showDashboard(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, (cmd) => {
+            showDashboard(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, (cmd, payload) => {
                 if (cmd === 'refresh') fetchAndRefresh(context, true);
                 else if (cmd === 'openSettings') vscode.commands.executeCommand('agPrivateCockpit.openNativeSettings');
                 else if (cmd === 'toggleLang') setLanguage(context, currentLang === 'zh' ? 'en' : 'zh');
                 else if (cmd === 'openOfficialModelsDoc') vscode.env.openExternal(vscode.Uri.parse('https://antigravity.google/docs/models'));
+                else if (cmd === 'copyText' && payload && vscode.env && vscode.env.clipboard) {
+                    vscode.env.clipboard.writeText(String(payload));
+                }
             });
         }),
         vscode.commands.registerCommand('agPrivateCockpit.quickOverview', () => {
@@ -59,7 +62,6 @@ function activate(context) {
         })
     );
 
-    // Hot listeners: configuration & IDE color theme changes
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(e => {
             if (e.affectsConfiguration('agPrivateCockpit')) {
@@ -94,16 +96,16 @@ function activate(context) {
         const isLanding = Boolean(speed && speed.consecutiveIdleCount <= 2);
         const hasDelta = Boolean(speed && speed.hasPhysicalDelta);
 
-        // Immediately schedule a quota refresh right when a streaming burst completes
         if (wasStreaming && !isStreaming) {
             fetchAndRefresh(context, false);
         }
         wasStreaming = isStreaming;
 
-        // Only scan & push telemetry when active/landing/changed, or once every ~30s when deeply idle
         if (isStreaming || isLanding || hasDelta || idleHeartbeatCount >= 19) {
             idleHeartbeatCount = 0;
             computeLiveTokenAnalytics();
+            refreshPoolLiveCountdowns(liveQuotaState.gemini);
+            refreshPoolLiveCountdowns(liveQuotaState.claude);
             renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
             updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
         } else {
@@ -122,21 +124,23 @@ function activate(context) {
 
 async function fetchAndRefresh(context, manual = false) {
     const now = Date.now();
-    // Adaptive idle throttle: avoid spawning external `agy` subprocess every 15s when deeply idle
     if (!manual && liveQuotaState.isLive && !liveSpeedState.isStreaming && !liveSpeedState.hasPhysicalDelta) {
         const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
         const configuredMs = Math.max(5, cfg.get('refreshIntervalSeconds', 15)) * 1000;
         const idleMinInterval = Math.max(configuredMs, 45000);
         if (lastQuotaFetchAt > 0 && (now - lastQuotaFetchAt) < idleMinInterval) {
+            refreshPoolLiveCountdowns(liveQuotaState.gemini);
+            refreshPoolLiveCountdowns(liveQuotaState.claude);
+            renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
+            updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
             return;
         }
     }
 
     lastQuotaFetchAt = now;
     computeLiveTokenAnalytics();
-    await fetchLiveQuota(context, liveSpeedState, tokenAnalyticsState);
+    await fetchLiveQuota(context, liveSpeedState);
     renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
-    // ⚡ In-place postMessage update ONLY — never tear down Webview DOM on background poll!
     updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
 
     if (manual) {

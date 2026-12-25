@@ -2,9 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { exec, execFile } = require('child_process');
-const { formatTime } = require('../utils/i18n');
+const { formatTime, computeCountdownFromIso, formatLocalResetClock } = require('../utils/i18n');
 
-const MODEL_SCHEMA_VERSION = 2115;
+const MODEL_SCHEMA_VERSION = 2116;
+const WEEK_WINDOW_MS = 7 * 24 * 3600 * 1000;
 
 const DEFAULT_GEMINI_MODELS = [
     'Gemini Neon',
@@ -18,6 +19,19 @@ const DEFAULT_CLAUDE_MODELS = [
     'Claude Opus 5.5 (Thinking)',
     'Claude Sonnet 5.5 (Thinking)'
 ];
+
+function computeWeekTimeRemainingPct(isoResetTime) {
+    if (!isoResetTime) return null;
+    try {
+        const diffMs = new Date(isoResetTime).getTime() - Date.now();
+        if (isNaN(diffMs) || diffMs <= 0) return 0;
+        if (diffMs > WEEK_WINDOW_MS) return 100;
+        return Math.max(0, Math.min(100, Math.round((diffMs / WEEK_WINDOW_MS) * 100)));
+    } catch (_) {
+        /* Explicit safe fallback: non-blocking */
+        return null;
+    }
+}
 
 // 🔒 Shared state object across modules (Object reference preserved)
 const liveQuotaState = {
@@ -34,41 +48,61 @@ const liveQuotaState = {
         weeklyPercent: 0,
         weeklyResetTimeZh: '7天周期',
         weeklyResetTimeEn: '7-Day Rolling',
+        weeklyResetIso: '',
+        weeklyResetClock: '',
+        weeklyTimeRemPct: null,
         fiveHourPercent: 0,
+        fiveHourDisabled: false,
         fiveHourResetTimeZh: '5小时滚动刷新',
-        fiveHourResetTimeEn: '5-hour rolling reset'
+        fiveHourResetTimeEn: '5-hour rolling reset',
+        fiveHourResetIso: '',
+        fiveHourResetClock: ''
     },
     claude: {
         weeklyPercent: 0,
         weeklyResetTimeZh: '7天周期',
         weeklyResetTimeEn: '7-Day Rolling',
+        weeklyResetIso: '',
+        weeklyResetClock: '',
+        weeklyTimeRemPct: null,
         fiveHourPercent: 0,
+        fiveHourDisabled: false,
         fiveHourResetTimeZh: '5小时滚动刷新',
-        fiveHourResetTimeEn: '5-hour rolling reset'
+        fiveHourResetTimeEn: '5-hour rolling reset',
+        fiveHourResetIso: '',
+        fiveHourResetClock: ''
     }
 };
 
 let cachedPort = null;
 let cachedToken = null;
 let cachedAgyBin = null;
+let agyMissingUntil = 0;
 let isFetchingQuota = false;
 
 function findAgyBinary() {
-    if (cachedAgyBin && (cachedAgyBin === 'agy' || cachedAgyBin === 'agy.exe' || fs.existsSync(cachedAgyBin))) {
-        return cachedAgyBin;
+    if (Date.now() < agyMissingUntil) return null;
+    if (cachedAgyBin) {
+        if (cachedAgyBin === 'agy' || cachedAgyBin === 'agy.exe') return cachedAgyBin;
+        try {
+            if (fs.existsSync(cachedAgyBin)) return cachedAgyBin;
+        } catch (_) { /* Explicit safe fallback: non-blocking */ }
+        cachedAgyBin = null;
     }
+
     const userHome = process.env.USERPROFILE || process.env.HOME || '';
     const candidates = process.platform === 'win32'
         ? [
             path.join(userHome, '.gemini', 'bin', 'agy.exe'),
             path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity', 'resources', 'bin', 'agy.exe'),
-            'agy.exe',
-            'agy'
+            path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity-ide', 'resources', 'bin', 'agy.exe'),
+            'agy.exe'
         ]
         : [
             path.join(userHome, '.gemini', 'bin', 'agy'),
             '/usr/local/bin/agy',
             '/opt/homebrew/bin/agy',
+            '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
             'agy'
         ];
 
@@ -94,7 +128,13 @@ function queryAgyUsageCli() {
         if (!bin) return reject(new Error('agy CLI binary not found'));
         const start = Date.now();
         execFile(bin, ['usage', '--json'], { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-            if (err || !stdout) return reject(err || new Error('Empty agy usage output'));
+            if (err || !stdout) {
+                if (err && err.code === 'ENOENT') {
+                    cachedAgyBin = null;
+                    agyMissingUntil = Date.now() + 60000;
+                }
+                return reject(err || new Error('Empty agy usage output'));
+            }
             const elapsed = Date.now() - start;
             try {
                 const raw = stdout.trim();
@@ -142,12 +182,10 @@ function canonicalizeModelEntry(rawInput) {
     if (!raw) return null;
     const lower = raw.toLowerCase();
 
-    // 1. Check Orchestrator FIRST (e.g. "Orchestrator (Neon)", "Orchestrator (Carbon)", "gemini-pro-orchestrator")
     if (lower.includes('orchestrator')) {
         return { family: 'gemini', canonical: 'Orchestrator', priority: 50 };
     }
 
-    // 2. First-party Google Gemini frontier & Enterprise models
     if (/\bneon\b|gemini[-_ ]?4?[-_ ]?neon/i.test(raw)) {
         return { family: 'gemini', canonical: 'Gemini Neon', priority: 10 };
     }
@@ -180,7 +218,6 @@ function canonicalizeModelEntry(rawInput) {
         return { family: 'gemini', canonical: cleaned || raw, priority: 90 };
     }
 
-    // 3. Third-party partner models (Anthropic Claude)
     if (lower.includes('claude') || /\bopus\b|\bsonnet\b|\bhaiku\b/i.test(raw)) {
         const opusMatch = raw.match(/opus[-_ ]*(\d+(?:[.-]\d+)?)/i);
         if (opusMatch) {
@@ -201,7 +238,6 @@ function canonicalizeModelEntry(rawInput) {
         return { family: 'claude', canonical: cleaned || raw, priority: 40 };
     }
 
-    // 4. Backward compatibility for any other partner models returned by older/custom servers
     if (lower.includes('gpt') || lower.includes('openai')) {
         const cleaned = stripEffortSuffix(raw);
         return { family: 'claude', canonical: cleaned || raw, priority: 80 };
@@ -232,10 +268,6 @@ function isModelItemDisabled(item) {
         item.available === false;
 }
 
-/**
- * Normalize & deduplicate model lists from GetUserStatus / clientModelConfigs or string arrays.
- * Preserves full unique raw entries in `availableModels` and deduplicated canonical families in `geminiModels`/`claudeModels`.
- */
 function normalizeModelCatalog(configs) {
     if (!Array.isArray(configs) || configs.length === 0) {
         return { availableModels: [], geminiModels: [], claudeModels: [] };
@@ -282,30 +314,61 @@ function parseGroupBuckets(buckets) {
     let fiveHour = null;
 
     for (const b of (buckets || [])) {
+        const desc = String(b.description || '');
+        const isBucketDisabled = b.disabled === true || /does\s+not\s+currently\s+apply/i.test(desc);
         const rawFrac = (typeof b.remainingFraction === 'number' && !isNaN(b.remainingFraction))
             ? b.remainingFraction
             : ((typeof b.remaining_fraction === 'number' && !isNaN(b.remaining_fraction)) ? b.remaining_fraction : null);
         const pct = rawFrac !== null ? Math.max(0, Math.min(100, Math.round(rawFrac * 100))) : 0;
-        const resetTime = b.resetTime || b.reset_time || '';
-        const times = formatTime(b.description, resetTime);
+        const resetIso = b.resetTime || b.reset_time || '';
+        const resetClock = formatLocalResetClock(resetIso);
+        const times = formatTime(desc, resetIso);
         const win = String(b.window || b.windowType || b.id || b.name || '').toLowerCase();
 
         if (win.includes('week') || win.includes('7d') || win.includes('7_day')) {
             const candidate = {
-                pct,
+                pct: isBucketDisabled ? 0 : pct,
+                disabled: isBucketDisabled,
+                resetIso,
+                resetClock,
+                timeRemPct: computeWeekTimeRemainingPct(resetIso),
                 resetTimeZh: times.zh || '7天周期',
                 resetTimeEn: times.en || '7-Day Rolling'
             };
-            // If multiple weekly buckets appear in one group, prefer the most constraining (lowest remaining %)
             if (!weekly || candidate.pct < weekly.pct) weekly = candidate;
         } else if (win.includes('5h') || win.includes('five') || win.includes('hour')) {
-            const candidate = {
-                pct,
-                resetTimeZh: pct >= 100 ? '满额就绪 (100% 充足)' : (times.zh || '5小时滚动刷新'),
-                resetTimeEn: pct >= 100 ? 'Full (100% Ready)' : (times.en || '5-hour rolling reset')
-            };
-            if (!fiveHour || candidate.pct < fiveHour.pct) fiveHour = candidate;
+            if (isBucketDisabled) {
+                const lockedCandidate = {
+                    pct: 0,
+                    disabled: true,
+                    resetIso: '',
+                    resetClock: '',
+                    resetTimeZh: '受周限额锁定',
+                    resetTimeEn: 'Locked by weekly limit'
+                };
+                if (!fiveHour || !fiveHour.disabled) fiveHour = lockedCandidate;
+            } else {
+                const candidate = {
+                    pct,
+                    disabled: false,
+                    resetIso,
+                    resetClock,
+                    resetTimeZh: pct >= 100 ? '满额就绪 (100% 充足)' : (times.zh || '5小时滚动刷新'),
+                    resetTimeEn: pct >= 100 ? 'Full (100% Ready)' : (times.en || '5-hour rolling reset')
+                };
+                if (!fiveHour || (!fiveHour.disabled && candidate.pct < fiveHour.pct)) fiveHour = candidate;
+            }
         }
+    }
+
+    // Reconcile weekly exhaustion: if weekly limit hit 0%, 5-hour sprint bucket cannot be used
+    if (weekly && weekly.pct <= 0 && fiveHour && (fiveHour.disabled || fiveHour.pct >= 100)) {
+        fiveHour.disabled = true;
+        fiveHour.pct = 0;
+        fiveHour.resetIso = '';
+        fiveHour.resetClock = '';
+        fiveHour.resetTimeZh = '受周限额锁定';
+        fiveHour.resetTimeEn = 'Locked by weekly limit';
     }
 
     return { weekly, fiveHour };
@@ -324,7 +387,6 @@ function scoreQuotaGroup(g, parsedBuckets, family) {
         else if (dn.includes('gemini')) score += 450;
         else if (/(neon|carbon|helium|hydrogen|orchestrator|google)/i.test(fullKey)) score += 300;
 
-        // Deprioritize auxiliary, image, tab, or legacy flash/3.x sub-pools so they never clobber the primary Gemini Models pool
         if (/(image|banana|tab|autocomplete|embed|audio|video|legacy|flash|lite|3\.[0-9]|argon)/i.test(dn)) {
             score -= 550;
         }
@@ -337,7 +399,6 @@ function scoreQuotaGroup(g, parsedBuckets, family) {
     if (parsedBuckets.weekly !== null) score += 80;
     if (parsedBuckets.fiveHour !== null) score += 80;
 
-    // Strongly prefer an actively consumed non-auxiliary pool (< 100%) over an untouched 100% sub-pool
     const wPct = parsedBuckets.weekly ? parsedBuckets.weekly.pct : 100;
     const fPct = parsedBuckets.fiveHour ? parsedBuckets.fiveHour.pct : 100;
     const minPct = Math.min(wPct, fPct);
@@ -358,7 +419,6 @@ function applyUserStatusResponse(userStatusRes, targetState = liveQuotaState) {
     if (normalized.geminiModels.length > 0) targetState.geminiModels = normalized.geminiModels;
     if (normalized.claudeModels.length > 0) targetState.claudeModels = normalized.claudeModels;
 
-    // Also inspect per-model quotaInfo as a supplementary fallback when summary groups appear untouched (100%)
     let minGeminiQuota = null;
     let minClaudeQuota = null;
     for (const item of configs) {
@@ -418,6 +478,7 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
             family: isGemini ? 'gemini' : (isClaude ? 'claude' : 'other'),
             weeklyPercent: parsedBuckets.weekly ? parsedBuckets.weekly.pct : null,
             fiveHourPercent: parsedBuckets.fiveHour ? parsedBuckets.fiveHour.pct : null,
+            fiveHourDisabled: Boolean(parsedBuckets.fiveHour && parsedBuckets.fiveHour.disabled),
             weeklyResetTimeZh: parsedBuckets.weekly ? parsedBuckets.weekly.resetTimeZh : '',
             weeklyResetTimeEn: parsedBuckets.weekly ? parsedBuckets.weekly.resetTimeEn : '',
             fiveHourResetTimeZh: parsedBuckets.fiveHour ? parsedBuckets.fiveHour.resetTimeZh : '',
@@ -440,26 +501,38 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
     const writePool = (target, best, hint) => {
         if (best) {
             if (best.parsedBuckets.weekly) {
-                target.weeklyPercent = best.parsedBuckets.weekly.pct;
-                target.weeklyResetTimeZh = best.parsedBuckets.weekly.resetTimeZh;
-                target.weeklyResetTimeEn = best.parsedBuckets.weekly.resetTimeEn;
+                const w = best.parsedBuckets.weekly;
+                target.weeklyPercent = w.pct;
+                target.weeklyResetTimeZh = w.resetTimeZh;
+                target.weeklyResetTimeEn = w.resetTimeEn;
+                target.weeklyResetIso = w.resetIso || '';
+                target.weeklyResetClock = w.resetClock || '';
+                target.weeklyTimeRemPct = w.timeRemPct;
             }
             if (best.parsedBuckets.fiveHour) {
-                target.fiveHourPercent = best.parsedBuckets.fiveHour.pct;
-                target.fiveHourResetTimeZh = best.parsedBuckets.fiveHour.resetTimeZh;
-                target.fiveHourResetTimeEn = best.parsedBuckets.fiveHour.resetTimeEn;
+                const f = best.parsedBuckets.fiveHour;
+                target.fiveHourPercent = f.pct;
+                target.fiveHourDisabled = Boolean(f.disabled);
+                target.fiveHourResetTimeZh = f.resetTimeZh;
+                target.fiveHourResetTimeEn = f.resetTimeEn;
+                target.fiveHourResetIso = f.resetIso || '';
+                target.fiveHourResetClock = f.resetClock || '';
             }
         }
-        // Reconcile if summary pool looks completely untouched (100%/100%) while per-model quotaInfo reports real consumption
-        if (hint && hint.pct < 100 && target.fiveHourPercent >= 100) {
+        if (!target.fiveHourDisabled && hint && hint.pct < 100 && target.fiveHourPercent >= 100) {
             const times = formatTime('', hint.resetTime);
             const diffMs = hint.resetTime ? (new Date(hint.resetTime).getTime() - Date.now()) : 0;
             if (diffMs > 0 && diffMs <= 6 * 3600 * 1000) {
                 target.fiveHourPercent = hint.pct;
+                target.fiveHourResetIso = hint.resetTime;
+                target.fiveHourResetClock = formatLocalResetClock(hint.resetTime);
                 if (times.zh) target.fiveHourResetTimeZh = times.zh;
                 if (times.en) target.fiveHourResetTimeEn = times.en;
             } else if (target.weeklyPercent >= 100 && diffMs > 6 * 3600 * 1000) {
                 target.weeklyPercent = hint.pct;
+                target.weeklyResetIso = hint.resetTime;
+                target.weeklyResetClock = formatLocalResetClock(hint.resetTime);
+                target.weeklyTimeRemPct = computeWeekTimeRemainingPct(hint.resetTime);
                 if (times.zh) target.weeklyResetTimeZh = times.zh;
                 if (times.en) target.weeklyResetTimeEn = times.en;
             }
@@ -471,7 +544,6 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
     writePool(targetState.claude, bestClaude, hints.claude);
     targetState.rawGroups = rawGroups;
 
-    // Update live discovered models from official agy usage / summary groups
     if (discoveredModels.length > 0) {
         const normalized = normalizeModelCatalog(discoveredModels);
         if (normalized.availableModels.length > 0) targetState.availableModels = normalized.availableModels;
@@ -483,9 +555,35 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
     return true;
 }
 
+function refreshPoolLiveCountdowns(pool) {
+    if (!pool || typeof pool !== 'object') return;
+    if (pool.weeklyResetIso) {
+        const liveW = computeCountdownFromIso(pool.weeklyResetIso);
+        if (liveW) {
+            pool.weeklyResetTimeZh = liveW.zh;
+            pool.weeklyResetTimeEn = liveW.en;
+        }
+        pool.weeklyResetClock = formatLocalResetClock(pool.weeklyResetIso);
+        pool.weeklyTimeRemPct = computeWeekTimeRemainingPct(pool.weeklyResetIso);
+    }
+    if (pool.fiveHourDisabled) {
+        pool.fiveHourPercent = 0;
+        pool.fiveHourResetTimeZh = '受周限额锁定';
+        pool.fiveHourResetTimeEn = 'Locked by weekly limit';
+        pool.fiveHourResetClock = '';
+    } else if (pool.fiveHourResetIso && pool.fiveHourPercent < 100) {
+        const live5 = computeCountdownFromIso(pool.fiveHourResetIso);
+        if (live5) {
+            pool.fiveHourResetTimeZh = live5.zh;
+            pool.fiveHourResetTimeEn = live5.en;
+        }
+        pool.fiveHourResetClock = formatLocalResetClock(pool.fiveHourResetIso);
+    }
+}
+
 /**
- * Safely restore cached quota state on startup without allowing stale legacy model lists
- * from older extension versions to overwrite the current model matrix.
+ * Safely restore cached quota state on startup, dynamically refreshing ISO countdowns
+ * and preventing stale legacy model lists from overwriting the current model matrix.
  */
 function restoreSavedQuotaState(lastSavedState, targetState = liveQuotaState) {
     if (!lastSavedState || typeof lastSavedState !== 'object') return false;
@@ -493,11 +591,15 @@ function restoreSavedQuotaState(lastSavedState, targetState = liveQuotaState) {
 
     Object.assign(targetState.gemini, lastSavedState.gemini);
     Object.assign(targetState.claude, lastSavedState.claude);
+    refreshPoolLiveCountdowns(targetState.gemini);
+    refreshPoolLiveCountdowns(targetState.claude);
+
     if (lastSavedState.lastSyncTime) targetState.lastSyncTime = lastSavedState.lastSyncTime;
+    if (lastSavedState.dataSource) targetState.dataSource = lastSavedState.dataSource;
     if (typeof lastSavedState.isLive === 'boolean') targetState.isLive = lastSavedState.isLive;
     targetState.isLoading = false;
 
-    if (lastSavedState.schemaVersion === MODEL_SCHEMA_VERSION) {
+    if (lastSavedState.schemaVersion >= 2115) {
         if (Array.isArray(lastSavedState.availableModels) && lastSavedState.availableModels.length > 0) {
             const normalized = normalizeModelCatalog(lastSavedState.availableModels);
             if (normalized.availableModels.length > 0) targetState.availableModels = normalized.availableModels;
@@ -572,7 +674,6 @@ function queryEndpoint(port, token) {
     });
 }
 
-// Query user status & dynamically discover all available models (< 25ms)
 function queryUserStatus(port, token) {
     return new Promise((resolve) => {
         const postData = JSON.stringify({});
@@ -617,18 +718,16 @@ function queryUserStatus(port, token) {
     });
 }
 
-// 🪟 Windows Prober: PowerShell Win32_Process + netstat -ano
 function probeWindows() {
     return new Promise((resolve, reject) => {
         const psCmd = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "csrf_token" } | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
-        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], { timeout: 3000 }, (err, stdout) => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], { timeout: 3000, windowsHide: true }, (err, stdout) => {
             if (err || !stdout) return reject(err || new Error("No language server found on Windows"));
 
             let procs = [];
             try {
                 const parsed = JSON.parse(stdout.trim());
                 procs = Array.isArray(parsed) ? parsed : [parsed];
-                // Prefer active Antigravity IDE language_server and newer PIDs when multiple processes coexist
                 procs.sort((a, b) => {
                     const aIde = /antigravity-ide/i.test(a.CommandLine || '') ? 1 : 0;
                     const bIde = /antigravity-ide/i.test(b.CommandLine || '') ? 1 : 0;
@@ -640,7 +739,7 @@ function probeWindows() {
                 return reject(new Error("Failed to parse Windows process JSON"));
             }
 
-            exec('netstat -ano', { timeout: 2000 }, async (netErr, netStdout) => {
+            exec('netstat -ano', { timeout: 2000, windowsHide: true }, async (netErr, netStdout) => {
                 const listeningByPid = {};
                 if (!netErr && netStdout) {
                     const lines = netStdout.split('\n');
@@ -690,7 +789,6 @@ function probeWindows() {
     });
 }
 
-// 🍎 macOS (Darwin) Prober: ps -eo pid,command + lsof -nP -iTCP -sTCP:LISTEN -p <PID>
 function probeDarwin() {
     return new Promise((resolve, reject) => {
         exec('ps -eo pid,command | grep -i language_server', { timeout: 3000 }, (err, stdout) => {
@@ -769,7 +867,6 @@ function probeDarwin() {
     });
 }
 
-// 🐧 Linux Prober: ps -eo pid,command + ss -tulpn / lsof
 function probeLinux() {
     return new Promise((resolve, reject) => {
         exec('ps -eo pid,command | grep -i language_server', { timeout: 3000 }, (err, stdout) => {
@@ -849,7 +946,6 @@ function probeLinux() {
     });
 }
 
-// 🌐 Unified Cross-Platform Dispatcher (< 30ms, 100% Reliable across Win/macOS/Linux)
 async function probeLanguageServerQuota() {
     if (cachedPort && cachedToken) {
         try {
@@ -872,8 +968,12 @@ async function probeLanguageServerQuota() {
     }
 }
 
-async function fetchLiveQuota(context, speedState, tokenState) {
-    if (isFetchingQuota) return liveQuotaState;
+async function fetchLiveQuota(context, speedState) {
+    if (isFetchingQuota) {
+        refreshPoolLiveCountdowns(liveQuotaState.gemini);
+        refreshPoolLiveCountdowns(liveQuotaState.claude);
+        return liveQuotaState;
+    }
     isFetchingQuota = true;
     const nowTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     if (speedState) speedState.lastMeasuredTime = nowTime;
@@ -882,7 +982,6 @@ async function fetchLiveQuota(context, speedState, tokenState) {
         const tStart = Date.now();
         let res = null;
 
-        // 1. Primary path (Antigravity IDE 2.10+ & App 2.x): Official `agy usage --json` CLI
         try {
             res = await queryAgyUsageCli();
         } catch (_) {
@@ -896,7 +995,6 @@ async function fetchLiveQuota(context, speedState, tokenState) {
         }
 
         if (res && res.json) {
-            // 2. If connected via legacy Language Server IPC, also await GetUserStatus for model catalog
             if (res.source !== 'agy-cli' && cachedPort && cachedToken) {
                 try {
                     const userStatusRes = await queryUserStatus(cachedPort, cachedToken);
@@ -912,7 +1010,7 @@ async function fetchLiveQuota(context, speedState, tokenState) {
                 liveQuotaState.dataSource = res.source || 'language-server';
                 if (Array.isArray(liveQuotaState.rawGroups) && liveQuotaState.rawGroups.length > 0) {
                     const summaryLine = liveQuotaState.rawGroups
-                        .map(g => `${g.displayName} [${g.family}] (7d:${g.weeklyPercent ?? '--'}%, 5h:${g.fiveHourPercent ?? '--'}%)`)
+                        .map(g => `${g.displayName} [${g.family}] (7d:${g.weeklyPercent ?? '--'}%, 5h:${g.fiveHourDisabled ? 'locked' : (g.fiveHourPercent ?? '--') + '%'})`)
                         .join(' | ');
                     console.log(`[Antigravity Private Cockpit] Quota synced via ${liveQuotaState.dataSource}: ${summaryLine}`);
                 }
@@ -933,7 +1031,9 @@ async function fetchLiveQuota(context, speedState, tokenState) {
             }
         }
     } catch (_) {
-        /* Explicit safe fallback: non-blocking */
+        /* Explicit safe fallback: refresh live ISO countdowns even when offline */
+        refreshPoolLiveCountdowns(liveQuotaState.gemini);
+        refreshPoolLiveCountdowns(liveQuotaState.claude);
         liveQuotaState.isLoading = false;
     } finally {
         isFetchingQuota = false;
@@ -959,6 +1059,8 @@ module.exports = {
     applyUserStatusResponse,
     applyQuotaSummaryResponse,
     restoreSavedQuotaState,
+    refreshPoolLiveCountdowns,
+    computeWeekTimeRemainingPct,
     queryEndpoint,
     queryUserStatus,
     probeWindows,

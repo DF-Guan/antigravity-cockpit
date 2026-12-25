@@ -382,8 +382,69 @@ try {
         `FM-22 [Feature 7]: Theme-Aware StatusBar Palette & Fast Scanner (${scanElapsedMs}ms < 80ms)`,
         `light=${lightPal.ok}, dark=${darkPal.ok}, scanElapsedMs=${scanElapsedMs}`
     );
+
+    // FM-23: Verify exhausted weekly (0%) + disabled 5h bucket never falsely renders 100% Full/Ready
+    const exhaustedState = {
+        schemaVersion: quotaService.MODEL_SCHEMA_VERSION,
+        isLive: true,
+        isLoading: false,
+        dataSource: 'agy-cli',
+        lastSyncTime: '02:40:00',
+        availableModels: [],
+        rawGroups: [],
+        geminiModels: [...quotaService.DEFAULT_GEMINI_MODELS],
+        claudeModels: [...quotaService.DEFAULT_CLAUDE_MODELS],
+        gemini: { weeklyPercent: 71, weeklyResetTimeZh: '15小时后', weeklyResetTimeEn: 'in 15h', fiveHourPercent: 77, fiveHourDisabled: false, fiveHourResetTimeZh: '1小时后', fiveHourResetTimeEn: 'in 1h' },
+        claude: { weeklyPercent: 100, weeklyResetTimeZh: '', weeklyResetTimeEn: '', fiveHourPercent: 100, fiveHourDisabled: false, fiveHourResetTimeZh: '', fiveHourResetTimeEn: '' }
+    };
+    quotaService.applyQuotaSummaryResponse({
+        command: {
+            data: {
+                groups: [
+                    {
+                        name: 'Claude and GPT models',
+                        description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+                        buckets: [
+                            { id: '3p-weekly', window: 'weekly', remaining_fraction: 0, description: 'You have hit your weekly limit, it refreshes in 22 hours, 52 minutes.', reset_time: '2026-12-26T09:27:56Z' },
+                            { id: '3p-5h', window: '5h', disabled: true, remaining_fraction: 1, description: 'You have hit your weekly limit, the 5-hour limit does not currently apply.' }
+                        ]
+                    }
+                ]
+            }
+        }
+    }, exhaustedState);
+    const exTipZh = statusBar.buildUnifiedTooltip('zh', exhaustedState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState);
+    const exDashEn = dashboard.renderDashboardHtml({}, exhaustedState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en');
+    assert(
+        exhaustedState.claude.weeklyPercent === 0 &&
+        exhaustedState.claude.fiveHourDisabled === true &&
+        exhaustedState.claude.fiveHourPercent === 0 &&
+        exTipZh.value.includes('受周限额锁定') &&
+        !exTipZh.value.includes('满额就绪') &&
+        exDashEn.includes('Exhausted') &&
+        exDashEn.includes('Paused') &&
+        exDashEn.includes('Locked by weekly limit') &&
+        !exDashEn.includes('Full (100% Ready)'),
+        "FM-23 [Feature 7]: Exhausted Weekly & Disabled 5h Bucket Lock Accuracy",
+        `claude=${JSON.stringify(exhaustedState.claude)}`
+    );
+
+    // FM-24: Verify 53-bit varint safety (> 2^31) & dashboard data-viz micro-instruments (sparkline + mix bar + filter)
+    // Encode 3,147,483,648 (2^31 + 10^9, which overflows 32-bit signed << to -1,147,483,648): 0x80 0x94 0xEB 0xDC 0x0B
+    const largeVarintBuf = Buffer.from([0x80, 0x94, 0xEB, 0xDC, 0x0B]);
+    const [decodedLarge] = tokenScanner.decodeVarint(largeVarintBuf, 0);
+    assert(
+        decodedLarge === 3147483648 &&
+        exDashEn.includes('id="speedSparkSvg"') &&
+        exDashEn.includes('id="mixSegCache"') &&
+        exDashEn.includes('id="ledgerFilterInput"') &&
+        Array.isArray(speedEngine.liveSpeedState.history) &&
+        speedEngine.liveSpeedState.history.length === 20,
+        "FM-24 [Feature 7]: 53-Bit Varint Safety & Dashboard Micro-Instruments Integrity",
+        `decodedLarge=${decodedLarge}, historyLen=${(speedEngine.liveSpeedState.history || []).length}`
+    );
 } catch (e) {
-    assert(false, "FM-10..22 [Feature 7]: v2.1.15 Regression Invariants", e.message);
+    assert(false, "FM-10..24 [Feature 7]: v2.1.16 Regression Invariants", e.message);
 }
 
 console.log("================================================================");

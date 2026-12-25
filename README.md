@@ -44,8 +44,8 @@
 
 ### 3. ✨ Google Gemini Official Quota Live Sync (7-Day & 5h Windows)
 * **Official Model Matrix & Deduplication**: Synchronized with **Gemini Neon**, **Gemini Carbon**, **Gemini Helium**, **Gemini Hydrogen**, and **Orchestrator** (plus Enterprise models **Gemini Argon**, **Gemini 3.8 / 3.7 / 3.6 Flash**, and **Gemini 3.1 Pro**), automatically deduplicating thinking-level variants (`Low` / `Medium` / `High` / `Extra`) into clean canonical families;
-* **Second-Precision Countdown**: Exact countdown to weekly and 5-hour quota reset times;
-* **3-Tier Adaptive Digit Color Alerts**: Green (Optimal), Amber (Watch), Red (Low).
+* **Second-Precision Countdown & 7-Day Pace Tick**: Live ISO-backed reset countdowns paired with local wall-clock reset times and a 7-day time-remaining pace tick on weekly quota bars;
+* **4-Tier Adaptive Alerts & Exhausted Lock Accuracy**: Optimal (Green), Watch (Amber), Low (Red), and Exhausted (`0%`), accurately rendering locked `5h` buckets (`disabled: true`) as paused rather than false `100%`.
 
 ### 4. 🎭 Anthropic Claude Partner Quota Tracker
 * **Partner Reasoning Model Coverage**: Synchronized with **Claude Opus 5.5 (Thinking)** and **Claude Sonnet 5.5 (Thinking)** partner quota pools, automatically deduplicated across thinking levels (`Low` / `Medium` / `High` / `Max`);
@@ -65,10 +65,10 @@
 
 ### 5. 🎯 Active Session Isolation, Dual-Directory & Sub-10ms Fast Scanner
 * **Dual-Generation Data Root Support**: Automatically discovers and scans both `~/.gemini/antigravity/` and legacy `~/.gemini/antigravity-ide/` (`conversations/` `.db`/`.db-wal`/`.pb` & `brain/`), excluding duplicate `chunks/` and temporary media directories;
-* **Zero-Jank Signature-Cached Scanning**: Per-session signature caching and throttled SQLite queries cut steady-state scan time to ~`6ms` with zero UI freezes, paired with in-place Webview `postMessage` updates and dirty-checked Status Bar rendering;
-* **Single-Session Pure Audit**: Targets the active session by filesystem timestamp; the 4 sub-metric cards strictly isolate active session telemetry;
+* **Incremental SQLite Exact Audit & Sub-10ms Cache**: Cursor-cached (`idx > lastIdx`) SQLite step reader extracts authentic fresh input, prefix-cache reads, real KV-cache hit ratios, thinking tokens, context depth, and workspace names in ~`6ms` steady-state with zero UI jank;
+* **Single-Session Pure Audit & Composition Strip**: Targets the active session with a proportional 3-segment token composition bar (Prefix Cache · Fresh Input · Reasoning & Output) and live 20-point SVG velocity sparkline;
 * **Global Aggregate Separation**: Independently tracks machine-wide cumulative totals across all historical sessions without mixing scopes;
-* **📁 Bottom-Anchored Session Ledger & Real-time Deletion Sync**: Clean scrollable breakdown anchored at the bottom of the dashboard, adapting cleanly from narrow sidebars (`260px`) to widescreen editors (`820px+`);
+* **📁 Searchable Session Ledger & One-Click UUID Copy**: Filter historical sessions instantly by workspace or UUID, inspect relative volume bars, and copy full session IDs in one click;
 * **🔢 One-Click Precision Toggle**: Switch instantly between compact format (`25.6M`) and exact integer format (`25,563,472`).
 
 ### 6. 🚀 Real Physical Differential Velocity Engine (`t/s`)

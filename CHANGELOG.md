@@ -1,5 +1,24 @@
 # Change Log (更新日志)
 
+## [2.1.16] - 2026-12-25
+### Fixed
+- **🛑 修复周额度耗尽 (`0%`) 时 `5h` 锁定桶误显示为 `100% 满额就绪` 的严重缺陷 (`src/services/quotaService.js`, `src/ui/statusBar.js`, `src/ui/dashboard.js`)**:
+  - 精准识别 `agy usage --json` 中的 `disabled: true` 与周限额耗尽锁定状态（`fiveHourDisabled`），在状态栏显示柔和灰态 `(5h --)`、在悬浮窗与驾驶舱显示「暂停 / 受周限额锁定」（`Paused / Locked by weekly limit`）与斜纹锁定轨道，杜绝误报绿色 `100%`；
+  - 新增「已耗尽 / Exhausted」第四级状态徽章与基于 `reset_time` ISO 时间戳的动态实时倒计时与本地重置时刻（如 `12-26 01:27`），避免读缓存或待机降频期间倒计时停滞。
+- **🔬 修复 Protobuf 32 位位运算溢出并启用 SQLite 真实分步 Token 精确审计 (`src/services/tokenScanner.js`)**:
+  - 将 `decodeVarint` 由 32 位有符号左移升级为 53 位安全算术解码，消除大整数负向溢出；
+  - 基于游标增量缓存（`idx > lastIdx` + `dbExactCacheV1`）直接汇总 SQLite `steps`（`step_type = 15`）中的真实新增输入、前缀缓存读取、思考链（Thinking）与输出 Token，动态计算每个会话真实的 KV-Cache 命中率（取代原先静态硬编码的 `98.6%`），并从 `trajectory_metadata_blob` 自动提取所属工作区/仓库名。
+- **⚡ 修复测速引擎启动瞬态虚高与待机正弦波伪波动 (`src/services/speedEngine.js`)**:
+  - 首帧初始化仅建立字节基线，彻底消除刚启动或极小元数据落盘时触发 `162 t/s` 伪流式峰值的问题；仅在持续多帧真实字节增长时刷新历史爆发峰值，并新增 20 点位实时流速历史环形缓冲区。
+- **🌗 修复 VS Code 高对比度浅色主题 (`vscode-high-contrast-light`) 适配缺失**:
+  - 为 `body.vscode-high-contrast-light` 同步挂载浅色表面与墨色文字变量，防止浅底白字不可读。
+
+### Added & Changed
+- **🎨 驾驶舱与遥测微组件精进 (`Warm Precision Telemetry v2`)**:
+  - **数据可视化微仪表**：在流速卡片内嵌 20 点位实时 SVG 流速波形图（Sparkline），在遥测面板新增三段式「前缀缓存 / 新增输入 / 思考与输出」Token 物理构成比例条，并在 7 天周配额进度条上增加「周期剩余时间进度刻度线（Pace Tick）」；
+  - **会话账本生产力增强**：支持按工作区名或会话 UUID 即时搜索过滤、展示每个会话所属项目标签与相对吞吐量微条，并为活跃会话与历史行提供一键复制完整 UUID（带图标切换微交互反馈）；
+  - **表面物理层级调优**：强化浅色模式卡片立体投影（`0 1px 3px rgba(28,25,23,0.10)`）与深色模式顶部高光边线、品牌微渐变顶边及 `@media (hover: hover)` 悬停守卫。
+
 ## [2.1.15] - 2026-12-20
 ### Added
 - **📂 双代数据目录全自动兼容 (`~/.gemini/antigravity` + `~/.gemini/antigravity-ide`)**:
