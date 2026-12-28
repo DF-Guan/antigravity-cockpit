@@ -1,17 +1,22 @@
 const fs = require('fs');
 const path = require('path');
+const { formatClockHms } = require('../utils/i18n');
 
 const SPEED_HISTORY_LEN = 20;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const liveSpeedState = {
     currentTps: 0,
     peakTps: 0,
+    lastStepTps: 0,
+    avgStepTps: 0,
     latencyMs: 12,
     isStreaming: false,
     hasPhysicalDelta: false,
     consecutiveIdleCount: 99,
     history: new Array(SPEED_HISTORY_LEN).fill(0),
-    lastMeasuredTime: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    recentStepTps: [],
+    lastMeasuredTime: formatClockHms()
 };
 
 let persistentSpeedStorage = null;
@@ -65,13 +70,41 @@ function getAntigravityDataRoots(userHome) {
     });
 }
 
+let cachedBrainBytesTotal = 0;
+let cachedBrainLatestMtime = 0;
+
+function syncMeasuredStepVelocity(lastStepTps, avgStepTps, recentStepTps) {
+    if (typeof lastStepTps === 'number' && lastStepTps > 0 && lastStepTps <= 400) {
+        liveSpeedState.lastStepTps = Number(lastStepTps.toFixed(1));
+        if (liveSpeedState.lastStepTps > liveSpeedState.peakTps) {
+            liveSpeedState.peakTps = liveSpeedState.lastStepTps;
+            if (persistentSpeedStorage) {
+                try {
+                    persistentSpeedStorage.update('agPrivateCockpit.peakTps', liveSpeedState.peakTps);
+                } catch (_) { /* Explicit safe fallback: non-blocking */ }
+            }
+        }
+    }
+    if (typeof avgStepTps === 'number' && avgStepTps > 0 && avgStepTps <= 400) {
+        liveSpeedState.avgStepTps = Number(avgStepTps.toFixed(1));
+    }
+    if (Array.isArray(recentStepTps) && recentStepTps.length > 0) {
+        liveSpeedState.recentStepTps = recentStepTps.slice(-SPEED_HISTORY_LEN);
+    }
+}
+
 function scanRealTimeConversationActivity() {
     const tStart = Date.now();
     try {
         const userHome = process.env.USERPROFILE || process.env.HOME || '';
         const dataRoots = getAntigravityDataRoots(userHome);
         let latestMtime = 0;
-        let totalBytes = 0;
+
+        // Deduplicate per-conversation byte sizes across migrated roots (`antigravity` vs `antigravity-ide`)
+        const dbBytesByCid = new Map();
+        const logBytesByCid = new Map();
+        // Fast-path during deep idle: skip redundant full brain/ NTFS sweeps 3 out of 4 ticks (conversations/ still checked every tick for instant wake-up)
+        const skipBrainSweep = consecutiveIdleCount >= 6 && (consecutiveIdleCount % 4 !== 0) && cachedBrainBytesTotal > 0;
 
         for (const root of dataRoots) {
             const convDir = path.join(root, 'conversations');
@@ -81,44 +114,76 @@ function scanRealTimeConversationActivity() {
                 try {
                     const files = fs.readdirSync(convDir);
                     for (const f of files) {
-                        if (f.endsWith('.db-wal') || f.endsWith('.db') || f.endsWith('.pb')) {
+                        if (f.endsWith('.db-wal')) {
+                            const cid = f.slice(0, -7);
+                            const p = path.join(convDir, f);
+                            try {
+                                const st = fs.statSync(p);
+                                // Ignore 0-byte checkpointed WAL files (prevents false mtime spikes from read-only opens)
+                                if (st.size > 0) {
+                                    if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
+                                    const cur = dbBytesByCid.get(cid) || { db: 0, wal: 0 };
+                                    if (st.size > cur.wal) cur.wal = st.size;
+                                    dbBytesByCid.set(cid, cur);
+                                }
+                            } catch (_) { /* Explicit safe fallback: non-blocking */ }
+                        } else if (f.endsWith('.db') || f.endsWith('.pb')) {
+                            const cid = f.slice(0, -3);
                             const p = path.join(convDir, f);
                             try {
                                 const st = fs.statSync(p);
                                 if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
-                                totalBytes += st.size;
+                                const cur = dbBytesByCid.get(cid) || { db: 0, wal: 0 };
+                                if (st.size > cur.db) cur.db = st.size;
+                                dbBytesByCid.set(cid, cur);
                             } catch (_) { /* Explicit safe fallback: non-blocking */ }
                         }
                     }
                 } catch (_) { /* Explicit safe fallback: non-blocking */ }
             }
 
-            if (fs.existsSync(brainDir)) {
+            if (!skipBrainSweep && fs.existsSync(brainDir)) {
                 try {
                     const convs = fs.readdirSync(brainDir);
                     for (const c of convs) {
+                        if (!UUID_RE.test(c)) continue;
                         const logsDir = path.join(brainDir, c, '.system_generated', 'logs');
                         const lp = path.join(logsDir, 'transcript.jsonl');
                         const lpFull = path.join(logsDir, 'transcript_full.jsonl');
-                        let primaryCounted = false;
+                        let bestLogSize = 0;
                         if (fs.existsSync(lp)) {
                             try {
                                 const st = fs.statSync(lp);
                                 if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
-                                totalBytes += st.size;
-                                primaryCounted = true;
+                                bestLogSize = st.size;
                             } catch (_) { /* Explicit safe fallback: non-blocking */ }
                         }
                         if (fs.existsSync(lpFull)) {
                             try {
                                 const stFull = fs.statSync(lpFull);
                                 if (stFull.mtimeMs > latestMtime) latestMtime = stFull.mtimeMs;
-                                if (!primaryCounted) totalBytes += stFull.size;
+                                if (bestLogSize === 0) bestLogSize = stFull.size;
                             } catch (_) { /* Explicit safe fallback: non-blocking */ }
+                        }
+                        if (bestLogSize > (logBytesByCid.get(c) || 0)) {
+                            logBytesByCid.set(c, bestLogSize);
                         }
                     }
                 } catch (_) { /* Explicit safe fallback: non-blocking */ }
             }
+        }
+
+        let totalBytes = 0;
+        for (const v of dbBytesByCid.values()) totalBytes += v.db + v.wal;
+        if (skipBrainSweep) {
+            totalBytes += cachedBrainBytesTotal;
+            if (cachedBrainLatestMtime > latestMtime) latestMtime = cachedBrainLatestMtime;
+        } else {
+            let brainSum = 0;
+            for (const sz of logBytesByCid.values()) brainSum += sz;
+            cachedBrainBytesTotal = brainSum;
+            cachedBrainLatestMtime = latestMtime;
+            totalBytes += brainSum;
         }
 
         const now = Date.now();
@@ -139,12 +204,10 @@ function getStreamingInFlightTokens() {
     return streamingTokenAccumulator;
 }
 
-// ⚡ Physical Differential Velocity Engine (eliminates startup false spikes & synthetic idle sine waves)
 function updateLiveSpeedEngine() {
     const act = scanRealTimeConversationActivity();
     const now = act.now;
 
-    // First-tick baseline initialization: record byte watermark without fabricating startup velocity
     if (prevScanTime === 0) {
         prevTotalBytes = act.totalBytes;
         prevLatestMtime = act.latestMtime;
@@ -162,7 +225,6 @@ function updateLiveSpeedEngine() {
     const mtimeAdvanced = act.latestMtime > prevLatestMtime;
     const hasPhysicalDelta = deltaBytes > 0 || mtimeAdvanced;
 
-    // Enter streaming on genuine byte growth (>= 24B), or hold briefly (< 3.2s) if already actively streaming
     const isActivelyGenerating = (deltaBytes >= 24 && act.diffMs < 3500) ||
         (prevCalculatedTps > 12 && act.diffMs < 2800 && consecutiveIdleCount === 0);
 
@@ -172,11 +234,10 @@ function updateLiveSpeedEngine() {
         liveSpeedState.isStreaming = true;
         liveSpeedState.hasPhysicalDelta = hasPhysicalDelta;
         liveSpeedState.consecutiveIdleCount = 0;
-        liveSpeedState.lastMeasuredTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        liveSpeedState.lastMeasuredTime = formatClockHms(new Date(now));
 
         let dynamicTps = 0;
         if (deltaBytes >= 24) {
-            // Protobuf + SQLite-WAL + JSONL differential (~4.1 bytes/token average; dampens large metadata page flushes)
             const effectiveBytes = deltaBytes > 28000 ? (28000 + Math.sqrt(deltaBytes - 28000) * 18) : deltaBytes;
             const rawTps = (effectiveBytes / 4.1) / elapsedSec;
             const clampedTps = Math.min(295, Math.max(18, rawTps));
@@ -184,7 +245,6 @@ function updateLiveSpeedEngine() {
                 ? (prevCalculatedTps * 0.42 + clampedTps * 0.58)
                 : clampedTps;
         } else {
-            // Brief inter-chunk buffer hold during active stream: natural exponential decay, zero fake sine wave
             dynamicTps = Math.max(14, prevCalculatedTps * 0.74);
         }
 
@@ -193,7 +253,6 @@ function updateLiveSpeedEngine() {
         prevCalculatedTps = formattedTps;
         pushSpeedSample(formattedTps);
 
-        // Only update persisted Peak TPS on sustained multi-tick streaming (prevents single-frame WAL checkpoint spikes)
         if (streamingStreakTicks >= 2 && formattedTps > liveSpeedState.peakTps) {
             liveSpeedState.peakTps = formattedTps;
             if (persistentSpeedStorage) {
@@ -217,7 +276,6 @@ function updateLiveSpeedEngine() {
         liveSpeedState.consecutiveIdleCount = consecutiveIdleCount;
 
         if (consecutiveIdleCount === 1 && prevCalculatedTps >= 20) {
-            // Smooth 1-tick landing ramp
             const landingTps = Number((prevCalculatedTps * 0.32).toFixed(1));
             liveSpeedState.currentTps = landingTps;
             liveSpeedState.isStreaming = false;
@@ -246,6 +304,7 @@ module.exports = {
     getStreamingInFlightTokens,
     getAntigravityDataRoots,
     scanRealTimeConversationActivity,
+    syncMeasuredStepVelocity,
     updateLiveSpeedEngine,
     initSpeedEngineStorage
 };

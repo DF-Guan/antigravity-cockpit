@@ -443,8 +443,151 @@ try {
         "FM-24 [Feature 7]: 53-Bit Varint Safety & Dashboard Micro-Instruments Integrity",
         `decodedLarge=${decodedLarge}, historyLen=${(speedEngine.liveSpeedState.history || []).length}`
     );
+
+    // FM-25: Free/Plus missing-Claude plan (`unavailable: true`) & <0.5% non-zero fraction (`0.004` -> `1%`, not `0% Exhausted`)
+    const freePlanState = {
+        schemaVersion: quotaService.MODEL_SCHEMA_VERSION,
+        isLive: false,
+        isLoading: true,
+        dataSource: 'agy-cli',
+        lastSyncTime: '09:05:00',
+        availableModels: [],
+        rawGroups: [],
+        geminiModels: [...quotaService.DEFAULT_GEMINI_MODELS],
+        claudeModels: [...quotaService.DEFAULT_CLAUDE_MODELS],
+        gemini: { unavailable: false, weeklyPercent: 0, weeklyResetIso: '', fiveHourPercent: 0, fiveHourDisabled: false },
+        claude: { unavailable: false, weeklyPercent: 0, weeklyResetIso: '', fiveHourPercent: 0, fiveHourDisabled: false }
+    };
+    quotaService.applyQuotaSummaryResponse({
+        command: {
+            data: {
+                groups: [
+                    {
+                        name: 'Gemini Models',
+                        description: 'Models within this group: Gemini Helium, Gemini Hydrogen',
+                        buckets: [
+                            { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.004, description: 'You have used some of your weekly limit, it will fully refresh in 3 hours.', reset_time: '2026-12-26T02:30:54Z' },
+                            { id: 'gemini-5h', window: '5h', remaining_fraction: 1.0 }
+                        ]
+                    }
+                ]
+            }
+        }
+    }, freePlanState);
+    const freeDashEn = dashboard.renderDashboardHtml({}, freePlanState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en');
+    assert(
+        freePlanState.gemini.weeklyPercent === 1 &&
+        freePlanState.gemini.fiveHourDisabled === false &&
+        freePlanState.gemini.fiveHourPercent === 100 &&
+        freePlanState.claude.unavailable === true &&
+        freePlanState.claude.weeklyPercent === null &&
+        freeDashEn.includes('Not in plan') &&
+        freeDashEn.includes('class="status-pill tone-muted" id="cStatusPill"') &&
+        !freeDashEn.includes('class="status-pill tone-zero"'),
+        "FM-25 [Feature 7]: Missing Partner Pool Unavailable State & <0.5% Non-Zero Rounding Guard",
+        `gemini=${JSON.stringify(freePlanState.gemini)}, claude=${JSON.stringify(freePlanState.claude)}`
+    );
+
+    // FM-26: Tooltip Markdown/HTML special-char escaping (`_`, `<`) & RFC-3986 workspace URI extraction (`+`, `()`, `%20`)
+    const escapedWs = statusBar.escapeTooltipInlineText('cross_agent_acceptance_<v2>');
+    const extractedWs = tokenScanner.extractWorkspaceFromBlob(Buffer.from('xxfile:///d:/work/my%20app+v2(prod)z$4f0e424b'));
+    assert(
+        escapedWs.includes('&#95;') &&
+        escapedWs.includes('&lt;v2&gt;') &&
+        !escapedWs.includes('_agent_') &&
+        extractedWs === 'my app+v2(prod)',
+        "FM-26 [Feature 7]: Tooltip Markdown/HTML Escaping & Special-Char Workspace Extraction",
+        `escapedWs=${escapedWs}, extractedWs=${extractedWs}`
+    );
+
+    // FM-27: Webview single-quote & `data-cid` DOM injection guard
+    const injTokens = Object.assign({}, tokenScanner.tokenAnalyticsState, {
+        activeConvId: "safe'id",
+        conversationsList: [
+            { cid: "bad'cid\"<script>", cidShort: 'badcid...', workspace: "ws'test", isActive: true, timeStr: '2026-12-25 09:00', msgs: 1, outFormatted: '1K', outExact: '1,000', totalFormatted: '2K', totalExact: '2,000', totalNum: 2000, sharePct: 100 }
+        ]
+    });
+    const injHtml = dashboard.renderDashboardHtml({}, freePlanState, speedEngine.liveSpeedState, injTokens, 'en');
+    assert(
+        !injHtml.includes("onclick=\"copyCid('") &&
+        injHtml.includes('data-cid="bad&#39;cid&quot;&lt;script&gt;"') &&
+        !injHtml.includes('<script></div>'),
+        "FM-27 [Feature 7]: Webview Single-Quote Escaping & data-cid Attribute Binding",
+        "Found unsafe inline single-quote JS interpolation in dashboard HTML"
+    );
+
+    // FM-28: Deterministic 24-hour HH:mm:ss clock format & authentic protobuf timestamp extraction
+    const i18n = require(path.join(projectRoot, 'src', 'utils', 'i18n'));
+    const hms = i18n.formatClockHms(new Date(2026, 11, 25, 21, 5, 9));
+    // Protobuf field 1 (tag 0x0A), length 6, subfield 1 (tag 0x08) = 1798050616s (0xB8 0xA6 0xB0 0xD9 0x06)
+    const tsProto = Buffer.from([0x0A, 0x06, 0x08, 0xB8, 0xA6, 0xB0, 0xD9, 0x06]);
+    const parsedTs = tokenScanner.parseModelStepMetadata(tsProto);
+    assert(
+        hms === '21:05:09' &&
+        parsedTs && parsedTs.stepTimeMs === 1798050616000,
+        "FM-28 [Feature 7]: Deterministic 24h Clock & Protobuf Step Timestamp Extraction",
+        `hms=${hms}, parsedTs=${JSON.stringify(parsedTs)}`
+    );
+
+    // FM-29: Real SQLite step velocity measurement (f6 -> f7 genSec & outputTokens) + 5h pace tick + pace chip
+    // Build minimal protobuf: f6 (tag 0x32) = {f1: 1798050600}, f7 (tag 0x3A) = {f1: 1798050610} (10s), f9 (tag 0x4A) = {f3: 1500} -> 150.0 t/s
+    function encodeVarint(n) {
+        const bytes = [];
+        let v = n;
+        while (v >= 0x80) { bytes.push((v % 128) | 0x80); v = Math.floor(v / 128); }
+        bytes.push(v);
+        return bytes;
+    }
+    function wrapField(fn, payload) {
+        return [...encodeVarint(fn * 8 + 2), ...encodeVarint(payload.length), ...payload];
+    }
+    const f6Sub = [0x08, ...encodeVarint(1798050600)];
+    const f7Sub = [0x08, ...encodeVarint(1798050610)];
+    const f9Sub = [0x18, ...encodeVarint(1500)];
+    const stepVelBuf = Buffer.from([...wrapField(6, f6Sub), ...wrapField(7, f7Sub), ...wrapField(9, f9Sub)]);
+    const velParsed = tokenScanner.parseModelStepMetadata(stepVelBuf);
+    assert(
+        velParsed && velParsed.genSec === 10 && velParsed.measuredTps === 150 &&
+        typeof quotaService.computeFiveHourTimeRemainingPct === 'function' &&
+        freeDashEn.includes('id="gPaceChip"') &&
+        freeDashEn.includes('id="g5hPaceTick"') &&
+        freeDashEn.includes('sortLedger(') &&
+        freeDashEn.includes('toggleLedgerRow(') &&
+        freeDashEn.includes('function copyCid('),
+        "FM-29 [Feature 7]: Real SQLite Step TPS Measurement, Pace Chips & Interactive Ledger Integrity",
+        `velParsed=${JSON.stringify(velParsed)}`
+    );
+
+    // FM-30: Webview background visibility gating (zero wasted postMessage IPC while tab hidden)
+    let postedMessages = 0;
+    let viewStateCb = null;
+    const fakePanel = {
+        visible: false,
+        webview: {
+            html: '',
+            onDidReceiveMessage: () => ({ dispose: () => {} }),
+            postMessage: () => { postedMessages++; }
+        },
+        onDidChangeViewState: (cb) => { viewStateCb = cb; return { dispose: () => {} }; },
+        onDidDispose: () => ({ dispose: () => {} }),
+        reveal: () => {}
+    };
+    const origCreatePanel = vscodeMock.window.createWebviewPanel;
+    vscodeMock.window.createWebviewPanel = () => fakePanel;
+    dashboard.showDashboard({ subscriptions: [], extensionUri: {} }, freePlanState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en', () => {});
+    dashboard.updateDashboardIfOpen(freePlanState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en', false);
+    const postedWhileHidden = postedMessages;
+    fakePanel.visible = true;
+    if (viewStateCb) viewStateCb({ webviewPanel: fakePanel });
+    const postedAfterVisible = postedMessages;
+    vscodeMock.window.createWebviewPanel = origCreatePanel;
+    assert(
+        postedWhileHidden === 0 && postedAfterVisible === 1,
+        "FM-30 [Feature 7]: Background Webview Visibility IPC Gating & Instant Resume Flush",
+        `postedWhileHidden=${postedWhileHidden}, postedAfterVisible=${postedAfterVisible}`
+    );
 } catch (e) {
-    assert(false, "FM-10..24 [Feature 7]: v2.1.16 Regression Invariants", e.message);
+    assert(false, "FM-10..30 [Feature 7]: v2.1.17 Regression Invariants", e.message);
 }
 
 console.log("================================================================");

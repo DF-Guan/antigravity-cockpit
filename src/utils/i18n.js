@@ -13,6 +13,15 @@ function getEffectiveLang() {
     return locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 }
 
+function formatClockHms(d = new Date()) {
+    const dt = d instanceof Date ? d : new Date(d);
+    if (isNaN(dt.getTime())) return '--:--:--';
+    const hh = String(dt.getHours()).padStart(2, '0');
+    const mi = String(dt.getMinutes()).padStart(2, '0');
+    const ss = String(dt.getSeconds()).padStart(2, '0');
+    return `${hh}:${mi}:${ss}`;
+}
+
 function computeCountdownFromIso(isoResetTime) {
     if (!isoResetTime) return null;
     try {
@@ -80,6 +89,7 @@ function formatTime(desc, isoResetTime) {
 
 module.exports = {
     getEffectiveLang,
+    formatClockHms,
     formatTime,
     computeCountdownFromIso,
     formatLocalResetClock

@@ -21,11 +21,11 @@
 ## 📸 Visual Preview
 
 ### 📍 1. Theme-Aware Status Bar HUD & Hairline-Bar Hover Tooltip
-> Official vector brand marks · Adaptive light & dark palette · Styled hairline-bar hover card · Live differential velocity (`t/s`)
+> Official vector brand marks · Adaptive light & dark palette · Dual-weight hairline bars with 7-day pace delta · Real step & differential velocity (`t/s`)
 ![Status Bar Integration](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_en.png)
 
 ### 🛸 2. Interactive Quota & Physical Token Dashboard
-> Warm Precision Telemetry · Responsive sidebar-to-widescreen layout · In-place zero-flicker live sync · Pure physical SQLite-WAL / Brain token audit
+> Warm Precision Instrument · Chronograph ring gauges & calibrated notch bars · Sortable expandable ledger · Pure physical SQLite immutable audit
 ![Dashboard Preview](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_en.png)
 
 ---
@@ -44,8 +44,8 @@
 
 ### 3. ✨ Google Gemini Official Quota Live Sync (7-Day & 5h Windows)
 * **Official Model Matrix & Deduplication**: Synchronized with **Gemini Neon**, **Gemini Carbon**, **Gemini Helium**, **Gemini Hydrogen**, and **Orchestrator** (plus Enterprise models **Gemini Argon**, **Gemini 3.8 / 3.7 / 3.6 Flash**, and **Gemini 3.1 Pro**), automatically deduplicating thinking-level variants (`Low` / `Medium` / `High` / `Extra`) into clean canonical families;
-* **Second-Precision Countdown & 7-Day Pace Tick**: Live ISO-backed reset countdowns paired with local wall-clock reset times and a 7-day time-remaining pace tick on weekly quota bars;
-* **4-Tier Adaptive Alerts & Exhausted Lock Accuracy**: Optimal (Green), Watch (Amber), Low (Red), and Exhausted (`0%`), accurately rendering locked `5h` buckets (`disabled: true`) as paused rather than false `100%`.
+* **Second-Precision Countdown, Pace Chips & Dual Pace Ticks**: Live ISO-backed reset countdowns paired with local wall-clock reset times, weekly surplus/burn pace chips (`+10% ahead` / `-28% burn`), and needle-capped pace ticks on both 7-day and 5-hour bars;
+* **4-Tier Adaptive Alerts, Exhausted Lock & Plan-Aware Fallback**: Optimal (Green), Watch (Amber), Low (Red), Exhausted (`0%`), and muted `Not in plan` (`--`) for tiers without partner pools—accurately rendering locked `5h` buckets (`disabled: true`) as paused rather than false `100%`, and flooring non-zero `<0.5%` remainders to `1%`.
 
 ### 4. 🎭 Anthropic Claude Partner Quota Tracker
 * **Partner Reasoning Model Coverage**: Synchronized with **Claude Opus 5.5 (Thinking)** and **Claude Sonnet 5.5 (Thinking)** partner quota pools, automatically deduplicated across thinking levels (`Low` / `Medium` / `High` / `Max`);
@@ -63,18 +63,17 @@
 
 ---
 
-### 5. 🎯 Active Session Isolation, Dual-Directory & Sub-10ms Fast Scanner
-* **Dual-Generation Data Root Support**: Automatically discovers and scans both `~/.gemini/antigravity/` and legacy `~/.gemini/antigravity-ide/` (`conversations/` `.db`/`.db-wal`/`.pb` & `brain/`), excluding duplicate `chunks/` and temporary media directories;
-* **Incremental SQLite Exact Audit & Sub-10ms Cache**: Cursor-cached (`idx > lastIdx`) SQLite step reader extracts authentic fresh input, prefix-cache reads, real KV-cache hit ratios, thinking tokens, context depth, and workspace names in ~`6ms` steady-state with zero UI jank;
-* **Single-Session Pure Audit & Composition Strip**: Targets the active session with a proportional 3-segment token composition bar (Prefix Cache · Fresh Input · Reasoning & Output) and live 20-point SVG velocity sparkline;
+### 5. 🎯 Active Session Isolation, Immutable SQLite Audit & Fast Scanner
+* **Dual-Generation Data Root Deduplication**: Automatically discovers and deduplicates sessions across `~/.gemini/antigravity/` and legacy `~/.gemini/antigravity-ide/` (`conversations/` `.db`/`.db-wal`/`.pb` & `brain/`), excluding duplicate `chunks/` and temporary media directories;
+* **Zero-Lock `?immutable=1` & PK-Chunked SQLite Audit**: Opens archived WAL databases via `?immutable=1` URI (preventing `0-byte` `.db-wal` timestamp drift) and hydrates 100MB+ DBs via bounded primary-key chunks (`~3ms/chunk`) to extract authentic fresh input, prefix-cache hit ratios, thinking tokens, `512K` context depth, real protobuf step timestamps, and workspace names;
+* **Proportional Composition Strip & Visibility-Gated Sync**: Displays an inline-percentage 3-segment token composition trough (Prefix Cache · Fresh Input · Reasoning & Output), `512K` context micro-gauge, gradient velocity sparkline, and zero-IPC background-tab throttling;
 * **Global Aggregate Separation**: Independently tracks machine-wide cumulative totals across all historical sessions without mixing scopes;
-* **📁 Searchable Session Ledger & One-Click UUID Copy**: Filter historical sessions instantly by workspace or UUID, inspect relative volume bars, and copy full session IDs in one click;
-* **🔢 One-Click Precision Toggle**: Switch instantly between compact format (`25.6M`) and exact integer format (`25,563,472`).
+* **📁 Sortable, Expandable Session Ledger & Keyboard Shortcuts**: Search by workspace or UUID (`/`), sort by time/turns/output/total, click any row to inspect its 7-metric micro-chip drawer, copy full UUIDs in one click, or trigger `R` (refresh), `E` (exact integer precision), and `Esc` (clear filter).
 
-### 6. 🚀 Real Physical Differential Velocity Engine (`t/s`)
-* **Byte Differential Sampling**: Samples local SQLite-WAL / Protobuf / `transcript.jsonl` physical byte differentials every 1.5 seconds with 35% inertia + 65% instant EMA smoothing;
-* **Smart Idle I/O Throttle**: Maintains 1.5s responsiveness during active streaming and landing, then automatically throttles idle polling while preserving instant wake-up on physical writes;
-* **Peak Burst Calibration**: Dynamically records and persists your real historical peak velocity (`t/s`) and smoothly lands at `0 t/s (Idle)` when idle.
+### 6. 🚀 Real SQLite Step TPS & Differential Velocity Engine (`t/s`)
+* **Nanosecond Step TPS Measurement**: Decodes SQLite protobuf generation start/end timestamps (`f6 → f7`) alongside real output tokens to compute authentic per-step velocity (`lastStepTps`, `avgStepTps`, and a 20-step sparkline even when idle);
+* **Byte Differential Streaming & 3.5× Faster Deep-Idle**: Samples physical byte differentials every 1.5s during active streaming with 35% inertia + 65% EMA smoothing, then skips redundant deep-idle directory sweeps (`~1.5ms` idle overhead) while keeping instant write wake-up;
+* **Peak Burst Calibration**: Dynamically records and persists your real historical peak velocity (`t/s`) and smoothly lands at `0 t/s (Idle)` with last/average step speed visible beside it.
 
 ### 7. 🔌 Programmatic Public API for Agents & Tools
 To empower autonomous agents, CLI scripts, and companion extensions without duplicating port/token probing, this extension exports a read-only programmatic API on activation:

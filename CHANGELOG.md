@@ -1,5 +1,34 @@
 # Change Log (更新日志)
 
+## [2.1.17] - 2026-12-27
+### Added & Optimized
+- **🎨 驾驶舱与悬浮窗视觉精炼升级 (`Warm Precision Instrument`, `src/ui/dashboard.js`, `src/ui/statusBar.js`)**:
+  - **画布质感与表面层次**：深色碳黑与浅色暖建筑纸画布引入 `22px` 精密仪器微点阵背景与顶部高光边线、卡片角隅品牌光晕及浅色双层纸感阴影；顶栏装配专属 Antigravity 双弧罗盘徽标；
+  - **非对称精密计时器表盘**：7 天主配额升级为 `25px` 醒目数字 + `34px` 双环刻度表盘，5 小时副配额为 `17px` + `26px` 次级表盘；凹槽进度条内置 `25%/50%/75%` 精密刻度刻痕、品牌微渐变填充、前沿亮刃高光与三角指针形节奏刻度线（Pace Tick）；
+  - **可视化与交互细节**：流速折线图升级为 `104×32` 水平网格参考线 + 渐变面积填充 + 末端实时信标点；Token 构成条补齐内联比例百分比；会话账本每行新增旋转展开箭头，详情抽屉升级为结构化微指标芯片网格，悬浮窗同步展示精简 7 天节奏差值（如 `+10%` / `-28%`）与粗细双态进度线。
+- **📈 SQLite 纳秒级真实模型流速测量 & 待机快路径 (`src/services/tokenScanner.js`, `src/services/speedEngine.js`)**:
+  - 解析 `steps.metadata` 中的生成起始/完成纳秒时间戳（`f6`/`f7`）与真实输出 Token，精确计算每步真实生成速率（`lastStepTps`）、会话平均流速（`avgStepTps`）及最近 20 步真实流速曲线；待机时不再呈现空白死线，而是展示最近步速、均速与真实历史曲线；
+  - `speedEngine` 深度待机时自动跳过冗余全量 `brain/` 扫描（仍实时监控 `conversations/` 秒级唤醒），待机轮询开销由 `5.41ms` 降至 `1.53ms`（3.5× 提速）。
+- **🧭 配额消耗节奏徽章、5h 进度刻度与 512K 上下文微表 (`src/services/quotaService.js`, `src/ui/dashboard.js`)**:
+  - 7 天周配额新增「领先 / 均衡 / 偏快」节奏徽章（实时对比剩余配额与本周剩余时间比例），`5h` 冲刺条同步补齐时间进度刻度线；
+  - 活跃会话顶部升级为 `512K` 上下文占用微表（超过 75% 琥珀预警、90% 红色告警），并对后台不可见标签页启用零 IPC 节流（切换回驾驶舱瞬间自动同步最新帧）。
+- **🔎 会话账本列排序、行内详情抽屉与快捷键 (`src/ui/dashboard.js`, `src/ui/statusBar.js`)**:
+  - 会话账本支持按时间、轮次、输出与总吞吐一键升降序排序，点击任意会话行可展开查看该会话的输入 / 缓存命中率 / 新增输入 / 思考 Token / 模型调用次数 / 上下文峰值与平均流速；
+  - 新增键盘快捷键：`R` 刷新配额、`/` 聚焦账本检索、`E` 切换全精度、`Esc` 清空搜索；悬浮窗超长工作区名智能截断防折行并展示上步真实流速。
+
+### Fixed
+- **🕰️ 修复历史会话只读扫描触发 `0-byte` `.db-wal` 时间戳污染与活跃会话误抢占 (`src/services/tokenScanner.js`, `src/services/speedEngine.js`)**:
+  - 根因定位：Windows 下对已归档的 WAL 模式 `.db` 执行普通 `readOnly: true` 打开会触碰 `0 字节` `.db-wal` 文件的 `mtime`，导致历史会话日期被刷新为当前时刻、抢占 `activeConvId` 并失效签名缓存；
+  - 升级为对空 WAL 库启用 `?immutable=1` URI 零锁打开、全面忽略 `0 字节` `.db-wal` 的修改时间，并直接从 `steps.metadata` 解码真实的 Protobuf 步骤时间戳，100% 还原历史会话真实日期。
+- **⚡ 修复超大型历史 `.db`（100MB+ / 7000+ 步）首次回填阻塞主线程 (`src/services/tokenScanner.js`)**:
+  - 将无索引的 `step_type` 全表查询重构为主键（`PRIMARY KEY (idx)`）有界分块游标扫描（每次上限 `450` 行，`~3ms/块`），同时合并统计用户轮次与模型步数，彻底杜绝大库首次扫描造成 Extension Host 卡顿；
+  - 修复 `~/.gemini/antigravity` 与 `~/.gemini/antigravity-ide` 双目录迁移副本重复累加字节与消息数的问题，并在会话删除后自动清理内存与 `globalState` 残留缓存。
+- **🎯 修复无 Claude 权限订阅误报红色 `0% 已耗尽` 与 `<0.5%` 极低余量边界取整锁死 (`src/services/quotaService.js`, `src/ui/statusBar.js`, `src/ui/dashboard.js`)**:
+  - 当 Free / Google AI Plus / Workspace 账号的实时配额响应不含合作伙伴池时，自动标记 `unavailable: true` 并柔和显示 `-- / 未包含`（`Not in plan`），不再误报刺眼的红色 `0% 已耗尽`；
+  - 当 `0 < remaining_fraction < 0.005`（如剩余 `0.4%`）时向上保底显示 `1%`，防止非零余量被四舍五入为 `0%` 而误锁 `5h` 冲刺桶；统一使用确定性 24 小时制 `HH:mm:ss` 时间格式，消除 12 小时制系统的「上午/下午」混入英文界面。
+- **🛡️ 加固悬浮窗 Markdown/HTML 转义与 Webview `data-cid` 属性绑定 (`src/ui/statusBar.js`, `src/ui/dashboard.js`)**:
+  - 对含下划线（如 `cross_agent_acceptance_issue4`）或特殊符号的工作区名进行 Markdown/HTML 实体转义，防止被解析为斜体或破坏标签；将复制会话按钮改为 `data-cid` 属性读取并补齐单引号 `&#39;` 转义，扩展工作区路径 URI 解析兼容 `+`、`()` 与多字节字符。
+
 ## [2.1.16] - 2026-12-25
 ### Fixed
 - **🛑 修复周额度耗尽 (`0%`) 时 `5h` 锁定桶误显示为 `100% 满额就绪` 的严重缺陷 (`src/services/quotaService.js`, `src/ui/statusBar.js`, `src/ui/dashboard.js`)**:

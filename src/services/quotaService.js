@@ -2,10 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { exec, execFile } = require('child_process');
-const { formatTime, computeCountdownFromIso, formatLocalResetClock } = require('../utils/i18n');
+const { formatTime, formatClockHms, computeCountdownFromIso, formatLocalResetClock } = require('../utils/i18n');
 
-const MODEL_SCHEMA_VERSION = 2116;
+const MODEL_SCHEMA_VERSION = 2117;
 const WEEK_WINDOW_MS = 7 * 24 * 3600 * 1000;
+const FIVE_HOUR_WINDOW_MS = 5 * 3600 * 1000;
 
 const DEFAULT_GEMINI_MODELS = [
     'Gemini Neon',
@@ -20,17 +21,25 @@ const DEFAULT_CLAUDE_MODELS = [
     'Claude Sonnet 5.5 (Thinking)'
 ];
 
-function computeWeekTimeRemainingPct(isoResetTime) {
-    if (!isoResetTime) return null;
+function computeWindowTimeRemainingPct(isoResetTime, windowMs) {
+    if (!isoResetTime || !windowMs) return null;
     try {
         const diffMs = new Date(isoResetTime).getTime() - Date.now();
         if (isNaN(diffMs) || diffMs <= 0) return 0;
-        if (diffMs > WEEK_WINDOW_MS) return 100;
-        return Math.max(0, Math.min(100, Math.round((diffMs / WEEK_WINDOW_MS) * 100)));
+        if (diffMs > windowMs) return 100;
+        return Math.max(0, Math.min(100, Math.round((diffMs / windowMs) * 100)));
     } catch (_) {
         /* Explicit safe fallback: non-blocking */
         return null;
     }
+}
+
+function computeWeekTimeRemainingPct(isoResetTime) {
+    return computeWindowTimeRemainingPct(isoResetTime, WEEK_WINDOW_MS);
+}
+
+function computeFiveHourTimeRemainingPct(isoResetTime) {
+    return computeWindowTimeRemainingPct(isoResetTime, FIVE_HOUR_WINDOW_MS);
 }
 
 // 🔒 Shared state object across modules (Object reference preserved)
@@ -45,6 +54,7 @@ const liveQuotaState = {
     geminiModels: [...DEFAULT_GEMINI_MODELS],
     claudeModels: [...DEFAULT_CLAUDE_MODELS],
     gemini: {
+        unavailable: false,
         weeklyPercent: 0,
         weeklyResetTimeZh: '7天周期',
         weeklyResetTimeEn: '7-Day Rolling',
@@ -56,9 +66,11 @@ const liveQuotaState = {
         fiveHourResetTimeZh: '5小时滚动刷新',
         fiveHourResetTimeEn: '5-hour rolling reset',
         fiveHourResetIso: '',
-        fiveHourResetClock: ''
+        fiveHourResetClock: '',
+        fiveHourTimeRemPct: null
     },
     claude: {
+        unavailable: false,
         weeklyPercent: 0,
         weeklyResetTimeZh: '7天周期',
         weeklyResetTimeEn: '7-Day Rolling',
@@ -70,7 +82,8 @@ const liveQuotaState = {
         fiveHourResetTimeZh: '5小时滚动刷新',
         fiveHourResetTimeEn: '5-hour rolling reset',
         fiveHourResetIso: '',
-        fiveHourResetClock: ''
+        fiveHourResetClock: '',
+        fiveHourTimeRemPct: null
     }
 };
 
@@ -316,10 +329,14 @@ function parseGroupBuckets(buckets) {
     for (const b of (buckets || [])) {
         const desc = String(b.description || '');
         const isBucketDisabled = b.disabled === true || /does\s+not\s+currently\s+apply/i.test(desc);
+        const isHitLimit = /hit\s+your\s+(?:weekly|5-hour)\s+limit/i.test(desc);
         const rawFrac = (typeof b.remainingFraction === 'number' && !isNaN(b.remainingFraction))
             ? b.remainingFraction
             : ((typeof b.remaining_fraction === 'number' && !isNaN(b.remaining_fraction)) ? b.remaining_fraction : null);
-        const pct = rawFrac !== null ? Math.max(0, Math.min(100, Math.round(rawFrac * 100))) : 0;
+        // Never round a positive non-zero remaining fraction (e.g. 0.004 = 0.4%) down to 0% Exhausted!
+        const pct = rawFrac === null
+            ? 0
+            : (rawFrac <= 0 || isHitLimit ? 0 : Math.max(1, Math.min(100, Math.round(rawFrac * 100))));
         const resetIso = b.resetTime || b.reset_time || '';
         const resetClock = formatLocalResetClock(resetIso);
         const times = formatTime(desc, resetIso);
@@ -328,6 +345,7 @@ function parseGroupBuckets(buckets) {
         if (win.includes('week') || win.includes('7d') || win.includes('7_day')) {
             const candidate = {
                 pct: isBucketDisabled ? 0 : pct,
+                exhausted: isBucketDisabled || pct <= 0,
                 disabled: isBucketDisabled,
                 resetIso,
                 resetClock,
@@ -353,6 +371,7 @@ function parseGroupBuckets(buckets) {
                     disabled: false,
                     resetIso,
                     resetClock,
+                    timeRemPct: pct >= 100 ? null : computeFiveHourTimeRemainingPct(resetIso),
                     resetTimeZh: pct >= 100 ? '满额就绪 (100% 充足)' : (times.zh || '5小时滚动刷新'),
                     resetTimeEn: pct >= 100 ? 'Full (100% Ready)' : (times.en || '5-hour rolling reset')
                 };
@@ -361,8 +380,8 @@ function parseGroupBuckets(buckets) {
         }
     }
 
-    // Reconcile weekly exhaustion: if weekly limit hit 0%, 5-hour sprint bucket cannot be used
-    if (weekly && weekly.pct <= 0 && fiveHour && (fiveHour.disabled || fiveHour.pct >= 100)) {
+    // Reconcile weekly exhaustion: only lock 5h if weekly truly hit 0% AND 5h is disabled or untouched 100%
+    if (weekly && weekly.exhausted && fiveHour && (fiveHour.disabled || fiveHour.pct >= 100)) {
         fiveHour.disabled = true;
         fiveHour.pct = 0;
         fiveHour.resetIso = '';
@@ -377,7 +396,8 @@ function parseGroupBuckets(buckets) {
 function scoreQuotaGroup(g, parsedBuckets, family) {
     const dn = String(g.displayName || g.name || g.id || '').trim().toLowerCase();
     const groupModels = Array.isArray(g.models) ? g.models : (Array.isArray(g.modelLabels) ? g.modelLabels : []);
-    const modelStr = groupModels.map(extractRawModelLabel).join(' ').toLowerCase();
+    const descModels = extractModelsFromGroupDescription(g.description);
+    const modelStr = [...groupModels.map(extractRawModelLabel), ...descModels].join(' ').toLowerCase();
     const fullKey = `${dn} ${modelStr}`.trim();
 
     let score = 0;
@@ -498,8 +518,10 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
         }
     }
 
-    const writePool = (target, best, hint) => {
+    const hasBothFamiliesInPayload = Boolean(bestGemini && bestClaude);
+    const writePool = (target, best, hint, otherFound) => {
         if (best) {
+            target.unavailable = false;
             if (best.parsedBuckets.weekly) {
                 const w = best.parsedBuckets.weekly;
                 target.weeklyPercent = w.pct;
@@ -517,9 +539,27 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
                 target.fiveHourResetTimeEn = f.resetTimeEn;
                 target.fiveHourResetIso = f.resetIso || '';
                 target.fiveHourResetClock = f.resetClock || '';
+                target.fiveHourTimeRemPct = f.disabled ? null : (typeof f.timeRemPct === 'number' ? f.timeRemPct : null);
             }
+        } else if (!hasBothFamiliesInPayload && otherFound && !hint && !target.weeklyResetIso && (target.weeklyPercent === 0 || target.weeklyPercent === null)) {
+            // Live account summary returned only one family (e.g. Free/Plus/Workspace plan without Claude pool):
+            // mark unavailable instead of leaving initial `0%` (which falsely screams critical red `0% Exhausted`!)
+            target.unavailable = true;
+            target.weeklyPercent = null;
+            target.fiveHourPercent = null;
+            target.fiveHourDisabled = false;
+            target.weeklyTimeRemPct = null;
+            target.weeklyResetIso = '';
+            target.weeklyResetClock = '';
+            target.fiveHourResetIso = '';
+            target.fiveHourResetClock = '';
+            target.fiveHourTimeRemPct = null;
+            target.weeklyResetTimeZh = '当前订阅未包含';
+            target.weeklyResetTimeEn = 'Not in current plan';
+            target.fiveHourResetTimeZh = '需升级付费订阅';
+            target.fiveHourResetTimeEn = 'Requires eligible plan';
         }
-        if (!target.fiveHourDisabled && hint && hint.pct < 100 && target.fiveHourPercent >= 100) {
+        if (!target.unavailable && !target.fiveHourDisabled && hint && hint.pct < 100 && target.fiveHourPercent >= 100) {
             const times = formatTime('', hint.resetTime);
             const diffMs = hint.resetTime ? (new Date(hint.resetTime).getTime() - Date.now()) : 0;
             if (diffMs > 0 && diffMs <= 6 * 3600 * 1000) {
@@ -540,8 +580,8 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
     };
 
     const hints = targetState._modelQuotaHints || {};
-    writePool(targetState.gemini, bestGemini, hints.gemini);
-    writePool(targetState.claude, bestClaude, hints.claude);
+    writePool(targetState.gemini, bestGemini, hints.gemini, Boolean(bestClaude));
+    writePool(targetState.claude, bestClaude, hints.claude, Boolean(bestGemini));
     targetState.rawGroups = rawGroups;
 
     if (discoveredModels.length > 0) {
@@ -571,6 +611,7 @@ function refreshPoolLiveCountdowns(pool) {
         pool.fiveHourResetTimeZh = '受周限额锁定';
         pool.fiveHourResetTimeEn = 'Locked by weekly limit';
         pool.fiveHourResetClock = '';
+        pool.fiveHourTimeRemPct = null;
     } else if (pool.fiveHourResetIso && pool.fiveHourPercent < 100) {
         const live5 = computeCountdownFromIso(pool.fiveHourResetIso);
         if (live5) {
@@ -578,6 +619,7 @@ function refreshPoolLiveCountdowns(pool) {
             pool.fiveHourResetTimeEn = live5.en;
         }
         pool.fiveHourResetClock = formatLocalResetClock(pool.fiveHourResetIso);
+        pool.fiveHourTimeRemPct = computeFiveHourTimeRemainingPct(pool.fiveHourResetIso);
     }
 }
 
@@ -975,7 +1017,7 @@ async function fetchLiveQuota(context, speedState) {
         return liveQuotaState;
     }
     isFetchingQuota = true;
-    const nowTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const nowTime = formatClockHms();
     if (speedState) speedState.lastMeasuredTime = nowTime;
 
     try {
@@ -1061,6 +1103,7 @@ module.exports = {
     restoreSavedQuotaState,
     refreshPoolLiveCountdowns,
     computeWeekTimeRemainingPct,
+    computeFiveHourTimeRemainingPct,
     queryEndpoint,
     queryUserStatus,
     probeWindows,

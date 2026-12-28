@@ -13,7 +13,7 @@ let lastQuotaFetchAt = 0;
 let wasStreaming = false;
 
 function activate(context) {
-    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.16';
+    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.17';
     console.log(`[Antigravity Private Cockpit] v${extVersion} 激活`);
 
     initTokenScannerStorage(context.globalState);

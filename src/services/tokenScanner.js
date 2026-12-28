@@ -1,6 +1,10 @@
 const fs = require('fs');
 const path = require('path');
-const { getStreamingInFlightTokens, getAntigravityDataRoots } = require('./speedEngine');
+const { pathToFileURL } = require('url');
+const { getStreamingInFlightTokens, getAntigravityDataRoots, syncMeasuredStepVelocity } = require('./speedEngine');
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_CID_RE = /^[A-Za-z0-9._-]+$/;
 
 // 🔍 Native SQLite reader (Node 22+ built-in `node:sqlite`, graceful fallback on Node 18/20)
 let NodeDatabaseSync = null;
@@ -24,15 +28,50 @@ function decodeVarint(buf, offset) {
     return [res, offset];
 }
 
+function parseTimestampSubmsg(subBuf) {
+    let off = 0;
+    let sec = 0;
+    let nsec = 0;
+    while (off < subBuf.length) {
+        try {
+            let tag;
+            [tag, off] = decodeVarint(subBuf, off);
+            const fn = Math.floor(tag / 8);
+            const wt = tag & 7;
+            if (wt === 0) {
+                let v;
+                [v, off] = decodeVarint(subBuf, off);
+                if (fn === 1) sec = v;
+                else if (fn === 2) nsec = v;
+            } else {
+                break;
+            }
+        } catch (_) {
+            /* Explicit safe fallback */
+            break;
+        }
+    }
+    if (sec > 1577836800 && sec < 4102444800) {
+        return sec * 1000 + Math.floor(nsec / 1e6);
+    }
+    return 0;
+}
+
 /**
- * Parse exact per-step LLM usage metadata from `steps.metadata` (`step_type = 15`, field 9):
- *   f2 = freshInputTokens, f3 = totalOutputTokens, f5 = cachedInputTokens,
- *   f9 = thoughtTokens, f10 = responseTokens.
+ * Parse exact per-step LLM usage metadata AND authentic protobuf timestamps from `steps.metadata`:
+ *   f1 / f7 / f8 = google.protobuf.Timestamp (epoch seconds + nanos)
+ *   f9 = { f2: freshInputTokens, f3: totalOutputTokens, f5: cachedInputTokens, f9: thoughtTokens, f10: responseTokens }
  */
 function parseModelStepMetadata(rawBuf) {
     if (!rawBuf) return null;
     const buf = Buffer.from(rawBuf);
     let offset = 0;
+    let usage = null;
+    let stepTimeMs = 0;
+    let reqStartMs = 0;
+    let genStartMs = 0;
+    let genEndMs = 0;
+
     while (offset < buf.length) {
         try {
             let tag;
@@ -44,7 +83,14 @@ function parseModelStepMetadata(rawBuf) {
                 [length, offset] = decodeVarint(buf, offset);
                 const subBuf = buf.subarray(offset, offset + length);
                 offset += length;
-                if (fieldNum === 9) {
+
+                if (fieldNum === 1 || fieldNum === 6 || fieldNum === 7 || fieldNum === 8) {
+                    const ts = parseTimestampSubmsg(subBuf);
+                    if (ts > stepTimeMs) stepTimeMs = ts;
+                    if (fieldNum === 1 && ts > 0) reqStartMs = ts;
+                    else if (fieldNum === 6 && ts > 0) genStartMs = ts;
+                    else if (fieldNum === 7 && ts > 0) genEndMs = ts;
+                } else if (fieldNum === 9) {
                     let sOff = 0;
                     let freshTokens = 0;
                     let outputTokens = 0;
@@ -77,7 +123,7 @@ function parseModelStepMetadata(rawBuf) {
                         }
                     }
                     const resolvedOut = outputTokens > 0 ? outputTokens : (thoughtTokens + responseTokens);
-                    return {
+                    usage = {
                         freshTokens,
                         cachedTokens,
                         promptTokens: freshTokens + cachedTokens,
@@ -100,19 +146,47 @@ function parseModelStepMetadata(rawBuf) {
             break;
         }
     }
-    return null;
+    if (!usage && stepTimeMs === 0) return null;
+    const genSec = (genEndMs > genStartMs && genStartMs > 0) ? (genEndMs - genStartMs) / 1000 : 0;
+    const ttftSec = (genStartMs > reqStartMs && reqStartMs > 0) ? (genStartMs - reqStartMs) / 1000 : 0;
+    const outTok = usage ? usage.outputTokens : 0;
+    // Measure real step TPS when generation window is statistically stable (>= 1.0s and >= 80 output tokens)
+    const measuredTps = (genSec >= 1.0 && outTok >= 80)
+        ? Math.min(380, Number((outTok / genSec).toFixed(1)))
+        : 0;
+    return Object.assign(usage || {
+        freshTokens: 0,
+        cachedTokens: 0,
+        promptTokens: 0,
+        outputTokens: 0,
+        thoughtTokens: 0,
+        responseTokens: 0
+    }, { stepTimeMs, genSec, ttftSec, measuredTps });
 }
 
+/**
+ * Extract workspace / repository basename from `trajectory_metadata_blob` (supports RFC-3986 special chars & UTF-8 CJK).
+ */
 function extractWorkspaceFromBlob(rawBuf) {
     if (!rawBuf) return '';
     try {
         const text = Buffer.from(rawBuf).toString('utf8');
-        const uriMatches = text.match(/file:\/\/\/[A-Za-z0-9%_:/.-]+/g);
+        const uriMatches = text.match(/file:\/\/\/[^\x00-\x20"'<>|\\^`{}]+/g);
         if (uriMatches && uriMatches.length > 0) {
-            const decoded = decodeURIComponent(uriMatches[0]).replace(/\/+$/, '');
+            let rawUri = uriMatches[0].replace(/[:;,.]+$/, '');
+            // Strip trailing non-URI protobuf tag bytes if glued at boundary (e.g. `...cockpitz$4f0e...`)
+            const dollarIdx = rawUri.indexOf('$');
+            if (dollarIdx > 10) {
+                rawUri = rawUri.slice(0, dollarIdx - 1);
+            }
+            let decoded = rawUri;
+            try {
+                decoded = decodeURIComponent(rawUri);
+            } catch (_) { /* Keep rawUri if partial percent sequence */ }
+            decoded = decoded.replace(/\/+$/, '');
             const segs = decoded.split('/').filter(Boolean);
-            const last = segs[segs.length - 1] || '';
-            if (last && last.length <= 42 && !last.endsWith('.git')) {
+            const last = (segs[segs.length - 1] || '').replace(/[\x00-\x1F\x7F]/g, '').trim();
+            if (last && last.length <= 48 && !last.endsWith('.git')) {
                 return last;
             }
         }
@@ -120,31 +194,47 @@ function extractWorkspaceFromBlob(rawBuf) {
     return '';
 }
 
-// ⚡ Incremental cursor-cached SQLite ledger: sums append-only `steps` once, then reads ONLY `idx > lastIdx` (< 0.5ms)
+function openReadOnlySqlite(dbPath, walSize) {
+    // When WAL is empty/absent, open with `?immutable=1` so SQLite NEVER creates/touches a 0-byte `.db-wal` file on Windows!
+    if (!walSize || walSize <= 0) {
+        try {
+            const immutableUri = pathToFileURL(dbPath).href + '?immutable=1';
+            return new NodeDatabaseSync(immutableUri, { readOnly: true });
+        } catch (_) {
+            /* Explicit safe fallback: fall back to standard readOnly path */
+        }
+    }
+    return new NodeDatabaseSync(dbPath, { readOnly: true });
+}
+
+// ⚡ PK-Chunked Incremental SQLite Ledger: scans at most `PK_CHUNK_SIZE` primary-key rows per tick (~3-6ms, zero main-thread freeze!)
 let dbExactCache = {};
 const DB_ACTIVE_MIN_POLL_MS = 3500;
-const INACTIVE_HYDRATE_BUDGET_MS = 16;
+const PK_CHUNK_ACTIVE = 2500;
+const PK_CHUNK_INACTIVE = 450;
+const INACTIVE_HYDRATE_BUDGET_MS = 14;
 
-function readIncrementalDbTelemetry(cid, dbPath, dbSig, isActiveSession) {
+function readIncrementalDbTelemetry(cid, dbPath, dbSig, walSize, isActiveSession) {
     if (!NodeDatabaseSync || !dbPath) return null;
     const now = Date.now();
     const prev = dbExactCache[cid];
 
-    if (prev && prev.dbSig === dbSig) {
+    if (prev && prev.isComplete && prev.dbSig === dbSig) {
         return prev;
     }
-    if (prev && isActiveSession && prev.lastPollTs && (now - prev.lastPollTs) < DB_ACTIVE_MIN_POLL_MS) {
+    if (prev && prev.isComplete && isActiveSession && prev.lastPollTs && (now - prev.lastPollTs) < DB_ACTIVE_MIN_POLL_MS) {
         return prev;
     }
     if (!fs.existsSync(dbPath)) return prev || null;
 
     let db = null;
     try {
-        db = new NodeDatabaseSync(dbPath, { readOnly: true });
-        const startIdx = prev && typeof prev.lastIdx === 'number' ? prev.lastIdx : -1;
+        db = openReadOnlySqlite(dbPath, walSize);
 
-        const rows = db.prepare('SELECT idx, metadata FROM steps WHERE step_type = 15 AND idx > ? ORDER BY idx ASC;').all(startIdx);
-        const turnRow = db.prepare('SELECT COUNT(*) as userTurns FROM steps WHERE step_type = 14;').get();
+        // If `dbSig` changed since an unfinished scan, continue safely from `prev.lastIdx` (append-only `steps` PK)
+        const startIdx = prev && typeof prev.lastIdx === 'number' ? prev.lastIdx : -1;
+        const maxRow = db.prepare('SELECT MAX(idx) as maxIdx FROM steps;').get();
+        const maxIdx = (maxRow && typeof maxRow.maxIdx === 'number') ? maxRow.maxIdx : -1;
 
         let workspace = prev && prev.workspace ? prev.workspace : '';
         if (!workspace) {
@@ -156,34 +246,102 @@ function readIncrementalDbTelemetry(cid, dbPath, dbSig, isActiveSession) {
             } catch (_) { /* Optional table */ }
         }
 
+        // Fast O(1) tail timestamp probe so even multi-chunk DBs get their true last-step timestamp on chunk #1!
+        let latestStepTimeMs = prev ? (prev.latestStepTimeMs || 0) : 0;
+        if (maxIdx >= 0 && (!latestStepTimeMs || maxIdx > startIdx)) {
+            try {
+                const tailRow = db.prepare('SELECT metadata FROM steps WHERE idx <= ? AND step_type IN (14, 15) ORDER BY idx DESC LIMIT 1;').get(maxIdx);
+                if (tailRow && tailRow.metadata) {
+                    const tailParsed = parseModelStepMetadata(tailRow.metadata);
+                    if (tailParsed && tailParsed.stepTimeMs > latestStepTimeMs) {
+                        latestStepTimeMs = tailParsed.stepTimeMs;
+                    }
+                }
+            } catch (_) { /* Optional metadata */ }
+        }
+
+        if (maxIdx < 0) {
+            const emptyEntry = {
+                dbSig,
+                isComplete: true,
+                lastPollTs: now,
+                lastIdx: -1,
+                maxIdx: -1,
+                latestStepTimeMs,
+                userTurns: 0,
+                modelSteps: 0,
+                sumFresh: 0,
+                sumCached: 0,
+                sumIn: 0,
+                sumOut: 0,
+                sumThought: 0,
+                lastPrompt: 0,
+                workspace
+            };
+            dbExactCache[cid] = emptyEntry;
+            return emptyEntry;
+        }
+
+        const chunkSize = isActiveSession ? PK_CHUNK_ACTIVE : PK_CHUNK_INACTIVE;
+        const endIdx = Math.min(maxIdx, startIdx + chunkSize);
+
+        // Single PK-range scan covers BOTH userTurns (14) and modelSteps (15) with ZERO unindexed full-table scan!
+        const rows = endIdx > startIdx
+            ? db.prepare('SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND idx <= ? AND step_type IN (14, 15) ORDER BY idx ASC;').all(startIdx, endIdx)
+            : [];
+
+        let userTurns = prev ? (prev.userTurns || 0) : 0;
+        let modelSteps = prev ? (prev.modelSteps || 0) : 0;
         let sumFresh = prev ? (prev.sumFresh || 0) : 0;
         let sumCached = prev ? (prev.sumCached || 0) : 0;
         let sumOut = prev ? (prev.sumOut || 0) : 0;
         let sumThought = prev ? (prev.sumThought || 0) : 0;
-        let modelSteps = prev ? (prev.modelSteps || 0) : 0;
         let lastPrompt = prev ? (prev.lastPrompt || 0) : 0;
-        let lastIdx = startIdx;
+        let sumGenSec = prev ? (prev.sumGenSec || 0) : 0;
+        let sumGenOut = prev ? (prev.sumGenOut || 0) : 0;
+        let lastStepTps = prev ? (prev.lastStepTps || 0) : 0;
+        const recentStepTps = prev && Array.isArray(prev.recentStepTps) ? prev.recentStepTps.slice(-20) : [];
 
         for (const r of rows) {
-            if (typeof r.idx === 'number' && r.idx > lastIdx) lastIdx = r.idx;
-            modelSteps++;
-            if (r.metadata) {
-                const u = parseModelStepMetadata(r.metadata);
-                if (u) {
-                    sumFresh += u.freshTokens;
-                    sumCached += u.cachedTokens;
-                    sumOut += u.outputTokens;
-                    sumThought += u.thoughtTokens;
-                    if (u.promptTokens > 0) lastPrompt = u.promptTokens;
+            if (r.step_type === 14) {
+                userTurns++;
+                if (r.metadata) {
+                    const u14 = parseModelStepMetadata(r.metadata);
+                    if (u14 && u14.stepTimeMs > latestStepTimeMs) latestStepTimeMs = u14.stepTimeMs;
+                }
+            } else if (r.step_type === 15) {
+                modelSteps++;
+                if (r.metadata) {
+                    const u = parseModelStepMetadata(r.metadata);
+                    if (u) {
+                        sumFresh += u.freshTokens;
+                        sumCached += u.cachedTokens;
+                        sumOut += u.outputTokens;
+                        sumThought += u.thoughtTokens;
+                        if (u.promptTokens > 0) lastPrompt = u.promptTokens;
+                        if (u.stepTimeMs > latestStepTimeMs) latestStepTimeMs = u.stepTimeMs;
+                        if (u.measuredTps > 0) {
+                            sumGenSec += u.genSec;
+                            sumGenOut += u.outputTokens;
+                            lastStepTps = u.measuredTps;
+                            recentStepTps.push(u.measuredTps);
+                            if (recentStepTps.length > 20) recentStepTps.shift();
+                        }
+                    }
                 }
             }
         }
 
+        const avgStepTps = sumGenSec >= 1.0 ? Math.min(380, Number((sumGenOut / sumGenSec).toFixed(1))) : 0;
+        const isComplete = endIdx >= maxIdx;
         const entry = {
             dbSig,
+            isComplete,
             lastPollTs: now,
-            lastIdx,
-            userTurns: turnRow ? (turnRow.userTurns || 0) : 0,
+            lastIdx: endIdx,
+            maxIdx,
+            latestStepTimeMs,
+            userTurns,
             modelSteps,
             sumFresh,
             sumCached,
@@ -191,6 +349,11 @@ function readIncrementalDbTelemetry(cid, dbPath, dbSig, isActiveSession) {
             sumOut,
             sumThought,
             lastPrompt,
+            sumGenSec,
+            sumGenOut,
+            lastStepTps,
+            avgStepTps,
+            recentStepTps,
             workspace
         };
         dbExactCache[cid] = entry;
@@ -299,7 +462,6 @@ function inspectBrainConversationFast(cdir) {
     return result;
 }
 
-// 🛡️ V2 High-Water Mark Cache (cleanly isolated from V1 heuristic marks so exact SQLite telemetry shines accurately)
 let sessionHighWaterMarks = {};
 let maxPhysicalBytes = {};
 let globalHighWaterMark = 0;
@@ -314,7 +476,7 @@ const sessionStepTracker = {};
 function initTokenScannerStorage(globalState) {
     if (globalState) {
         persistentTokenStorage = globalState;
-        const savedDbCache = globalState.get('agPrivateCockpit.dbExactCacheV1', {});
+        const savedDbCache = globalState.get('agPrivateCockpit.dbExactCacheV2', {});
         if (savedDbCache && typeof savedDbCache === 'object') {
             dbExactCache = Object.assign({}, savedDbCache);
         }
@@ -399,7 +561,7 @@ function formatHitRatio(cached, totalIn) {
 }
 
 /**
- * ⚡ Incremental Exact SQLite + Physical Fallback Token Audit Engine (< 5ms steady-state)
+ * ⚡ PK-Chunked Incremental Exact SQLite + Physical Fallback Token Audit Engine (< 6ms steady-state, zero WAL mtime pollution)
  */
 function computeLiveTokenAnalytics() {
     scanInvocationCount++;
@@ -421,6 +583,7 @@ function computeLiveTokenAnalytics() {
                     for (const f of files) {
                         if (f.endsWith('.db')) {
                             const cid = f.slice(0, -3);
+                            if (!SAFE_CID_RE.test(cid)) continue;
                             const dbPath = path.join(convDir, f);
                             const walPath = path.join(convDir, f + '-wal');
                             try {
@@ -431,14 +594,19 @@ function computeLiveTokenAnalytics() {
                                 try {
                                     const stWal = fs.statSync(walPath);
                                     walSize = stWal.size;
-                                    walMtime = stWal.mtimeMs;
-                                    if (walMtime > mtime) mtime = walMtime;
+                                    // CRITICAL: Ignore 0-byte checkpointed WAL mtime (prevents read-only SQLite opens from polluting dates!)
+                                    if (walSize > 0) {
+                                        walMtime = stWal.mtimeMs;
+                                        if (walMtime > mtime) mtime = walMtime;
+                                    }
                                 } catch (_) { /* Optional WAL */ }
 
                                 if (!convMap[cid]) convMap[cid] = { cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
-                                if (mtime >= convMap[cid].mtime || !convMap[cid].dbPath) {
+                                // Prefer primary root (`antigravity`) or newer/larger DB when migrated copies exist in both roots
+                                const isBetterDb = !convMap[cid].dbPath || mtime > convMap[cid].mtime || stDb.size > convMap[cid].dbSize;
+                                if (isBetterDb) {
                                     convMap[cid].dbPath = dbPath;
-                                    convMap[cid].dbSig = `${stDb.mtimeMs}:${stDb.size}:${walMtime}:${walSize}`;
+                                    convMap[cid].dbSig = `${stDb.mtimeMs}:${stDb.size}:${walSize > 0 ? walMtime : 0}:${walSize}`;
                                     convMap[cid].dbSize = stDb.size;
                                     convMap[cid].walSize = walSize;
                                 }
@@ -446,6 +614,7 @@ function computeLiveTokenAnalytics() {
                             } catch (_) { /* Explicit safe fallback */ }
                         } else if (f.endsWith('.pb')) {
                             const cid = f.slice(0, -3);
+                            if (!SAFE_CID_RE.test(cid)) continue;
                             const pbPath = path.join(convDir, f);
                             try {
                                 const stPb = fs.statSync(pbPath);
@@ -460,13 +629,14 @@ function computeLiveTokenAnalytics() {
 
             if (fs.existsSync(brainDir)) {
                 try {
-                    const brainConvs = fs.readdirSync(brainDir).filter(f => f.includes('-'));
+                    const brainConvs = fs.readdirSync(brainDir).filter(f => UUID_RE.test(f));
                     for (const cid of brainConvs) {
                         const cdir = path.join(brainDir, cid);
                         if (!convMap[cid]) convMap[cid] = { cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
                         const info = inspectBrainConversationFast(cdir);
-                        convMap[cid].brainSize += info.brainSize;
-                        convMap[cid].msgCount += info.msgCount;
+                        // Deduplicate migrated brain dirs with Math.max instead of `+=` double-counting!
+                        if (info.brainSize > convMap[cid].brainSize) convMap[cid].brainSize = info.brainSize;
+                        if (info.msgCount > convMap[cid].msgCount) convMap[cid].msgCount = info.msgCount;
                         if (info.maxStep > convMap[cid].maxStep) convMap[cid].maxStep = info.maxStep;
                         if (info.mtime > convMap[cid].mtime) convMap[cid].mtime = info.mtime;
                     }
@@ -474,8 +644,39 @@ function computeLiveTokenAnalytics() {
             }
         }
 
+        // Apply cached protobuf step timestamps (if already known) so filesystem touches never reorder historical conversations
+        for (const c of Object.values(convMap)) {
+            const cachedDb = dbExactCache[c.cid];
+            if (cachedDb && cachedDb.latestStepTimeMs > 0 && c.walSize === 0) {
+                c.mtime = cachedDb.latestStepTimeMs;
+            }
+        }
+
         const convList = Object.values(convMap).sort((a, b) => b.mtime - a.mtime);
-        if (convList.length === 0) return tokenAnalyticsState;
+        const liveCidSet = new Set(convList.map(c => c.cid));
+
+        // Prune deleted conversations from in-memory caches so deletion sync is immediate and globalState never leaks
+        for (const oldCid of Object.keys(sessionHighWaterMarks)) {
+            if (!liveCidSet.has(oldCid)) delete sessionHighWaterMarks[oldCid];
+        }
+        for (const oldCid of Object.keys(maxPhysicalBytes)) {
+            if (!liveCidSet.has(oldCid)) delete maxPhysicalBytes[oldCid];
+        }
+        for (const oldCid of Object.keys(dbExactCache)) {
+            if (!liveCidSet.has(oldCid)) delete dbExactCache[oldCid];
+        }
+
+        if (convList.length === 0) {
+            globalHighWaterMark = 0;
+            Object.assign(tokenAnalyticsState, {
+                globalConvsCount: 0,
+                globalTotalFormatted: '0',
+                globalTotalExact: '0',
+                globalTotalNum: 0,
+                conversationsList: []
+            });
+            return tokenAnalyticsState;
+        }
 
         let active = convList[0];
         const now = Date.now();
@@ -508,12 +709,20 @@ function computeLiveTokenAnalytics() {
             maxPhysicalBytes[c.cid] = Math.max(maxPhysicalBytes[c.cid] || 0, currentBytes);
         }
 
-        // 1. Always read exact incremental SQLite usage for the Active Session immediately (~0.3-4ms)
-        const activeDbTelem = active.dbPath ? readIncrementalDbTelemetry(active.cid, active.dbPath, active.dbSig, true) : null;
+        // 1. Read active session SQLite incrementally (up to 2 chunks on first open so active session settles fast in < 12ms)
+        let activeDbTelem = active.dbPath ? readIncrementalDbTelemetry(active.cid, active.dbPath, active.dbSig, active.walSize, true) : null;
+        if (activeDbTelem && !activeDbTelem.isComplete) {
+            activeDbTelem = readIncrementalDbTelemetry(active.cid, active.dbPath, active.dbSig, active.walSize, true);
+        }
 
-        // 2. Budgeted background hydration for historical inactive DBs (skips first 2 calls so startup & FM-22 stay < 8ms)
-        let hydrateStart = Date.now();
-        let hydratedCount = 0;
+        // Feed real SQLite measured velocity from the active conversation into speedEngine
+        if (activeDbTelem && typeof syncMeasuredStepVelocity === 'function') {
+            syncMeasuredStepVelocity(activeDbTelem.lastStepTps, activeDbTelem.avgStepTps, activeDbTelem.recentStepTps);
+        }
+
+        // 2. Budgeted PK-chunked background hydration for historical DBs (< 14ms wall-clock budget per tick!)
+        const hydrateStart = Date.now();
+        let hydratedChunks = 0;
 
         let currentScanGlobalSum = 0;
         const liveStreamingTokens = typeof getStreamingInFlightTokens === 'function' ? getStreamingInFlightTokens() : 0;
@@ -523,11 +732,15 @@ function computeLiveTokenAnalytics() {
             let dbTelem = isTargetActive ? activeDbTelem : dbExactCache[c.cid];
 
             if (!isTargetActive && c.dbPath && NodeDatabaseSync) {
-                const needsHydrate = !dbTelem || dbTelem.dbSig !== c.dbSig;
-                if (needsHydrate && scanInvocationCount > 3 && hydratedCount < 1 && (Date.now() - hydrateStart) < INACTIVE_HYDRATE_BUDGET_MS) {
-                    dbTelem = readIncrementalDbTelemetry(c.cid, c.dbPath, c.dbSig, false);
-                    hydratedCount++;
+                const needsHydrate = !dbTelem || !dbTelem.isComplete || dbTelem.dbSig !== c.dbSig;
+                if (needsHydrate && scanInvocationCount > 3 && hydratedChunks < 3 && (Date.now() - hydrateStart) < INACTIVE_HYDRATE_BUDGET_MS) {
+                    dbTelem = readIncrementalDbTelemetry(c.cid, c.dbPath, c.dbSig, c.walSize, false);
+                    hydratedChunks++;
                 }
+            }
+
+            if (dbTelem && dbTelem.latestStepTimeMs > 0 && c.walSize === 0) {
+                c.mtime = dbTelem.latestStepTimeMs;
             }
 
             const activeStreamBonus = isTargetActive ? liveStreamingTokens : 0;
@@ -542,7 +755,8 @@ function computeLiveTokenAnalytics() {
             let workspace = '';
             let isExact = false;
 
-            if (dbTelem && dbTelem.modelSteps > 0) {
+            // Use exact SQLite truth once complete (including valid 0-step empty sessions so they don't get fake 33K estimates!)
+            if (dbTelem && dbTelem.isComplete) {
                 isExact = true;
                 inTok = dbTelem.sumIn;
                 cachedTok = dbTelem.sumCached;
@@ -564,10 +778,10 @@ function computeLiveTokenAnalytics() {
                 inTok = Math.max(1000, Math.round(reqs * avgIn));
                 cachedTok = Math.round(inTok * 0.91);
                 freshTok = Math.max(0, inTok - cachedTok);
+                if (dbTelem && dbTelem.workspace) workspace = dbTelem.workspace;
             }
 
             if (!sessionHighWaterMarks[c.cid] || (isExact && !sessionHighWaterMarks[c.cid].exact)) {
-                // Upgrade seamlessly from fallback estimate to exact SQLite truth when hydrated
                 sessionHighWaterMarks[c.cid] = {
                     exact: isExact,
                     in: inTok,
@@ -611,33 +825,40 @@ function computeLiveTokenAnalytics() {
                 workspace: sHwm.workspace || '',
                 isExact: Boolean(sHwm.exact),
                 isActive: isTargetActive,
+                mtime: c.mtime,
                 timeStr,
-                msgs: sHwm.reqs || reqs,
-                modelSteps: sHwm.steps || modelSteps,
+                msgs: sHwm.reqs || 0,
+                modelSteps: sHwm.steps || 0,
                 cacheHitPct: formatHitRatio(sHwm.cached, sHwm.in),
+                inFormatted: fmt(sHwm.in),
+                inExact: fmtExact(sHwm.in),
+                cachedFormatted: fmt(sHwm.cached),
+                freshFormatted: fmt(Math.max(0, (sHwm.in || 0) - (sHwm.cached || 0))),
+                thoughtFormatted: fmt(sHwm.thought || 0),
+                contextFormatted: sHwm.lastPrompt > 0 ? fmt(sHwm.lastPrompt) : '--',
+                avgTps: (dbTelem && dbTelem.avgStepTps) ? dbTelem.avgStepTps : 0,
                 outFormatted: fmt(sHwm.out),
                 outExact: fmtExact(sHwm.out),
+                outNum: sHwm.out || 0,
                 totalFormatted: fmt(sHwm.tot),
                 totalExact: fmtExact(sHwm.tot),
                 totalNum: sHwm.tot
             };
         });
 
+        // Re-sort after authentic protobuf step timestamps are applied so ledger order is 100% chronological
+        rawRows.sort((a, b) => (b.isActive - a.isActive) || (b.mtime - a.mtime));
+
         const maxSessionTot = rawRows.reduce((acc, r) => Math.max(acc, r.totalNum || 0), 1);
         const renderedList = rawRows.map(r => Object.assign(r, {
             sharePct: Math.max(3, Math.min(100, Math.round((r.totalNum / maxSessionTot) * 100)))
         }));
 
-        // Only lock global monotonic watermark once all DBs hydrated, otherwise use live sum so exact hydration settles cleanly
-        const allDbsHydrated = convList.every(c => !c.dbPath || !NodeDatabaseSync || Boolean(dbExactCache[c.cid]));
-        if (allDbsHydrated) {
-            globalHighWaterMark = Math.max(globalHighWaterMark, currentScanGlobalSum);
-        } else {
-            globalHighWaterMark = Math.max(currentScanGlobalSum, 0);
-        }
+        // Keep global total strictly consistent with the live set of retained conversations on disk
+        globalHighWaterMark = Math.max(0, currentScanGlobalSum);
 
         const activeHwm = sessionHighWaterMarks[active.cid] || {
-            exact: false, in: 1000, cached: 900, fresh: 100, out: 500, thought: 0, tot: 1500, lastPrompt: 0, reqs: 1, steps: 1, workspace: ''
+            exact: false, in: 0, cached: 0, fresh: 0, out: 0, thought: 0, tot: 0, lastPrompt: 0, reqs: 0, steps: 0, workspace: ''
         };
 
         const activeInTokens = activeHwm.in;
@@ -649,11 +870,12 @@ function computeLiveTokenAnalytics() {
         const activeContextTokens = activeHwm.lastPrompt || 0;
         const totalPhysicalBytes = maxPhysicalBytes[active.cid] || (active.dbSize + active.walSize + active.brainSize);
 
-        const persistSig = `${active.cid}:${activeTotTokens}:${globalHighWaterMark}:${convList.length}:${Object.keys(dbExactCache).length}`;
+        const completedCount = Object.values(dbExactCache).filter(v => v && v.isComplete).length;
+        const persistSig = `${active.cid}:${activeTotTokens}:${globalHighWaterMark}:${convList.length}:${completedCount}`;
         if (persistentTokenStorage && persistSig !== lastPersistedSig && (now - lastPersistTimestamp) >= 8000) {
             lastPersistedSig = persistSig;
             lastPersistTimestamp = now;
-            persistentTokenStorage.update('agPrivateCockpit.dbExactCacheV1', dbExactCache);
+            persistentTokenStorage.update('agPrivateCockpit.dbExactCacheV2', dbExactCache);
             persistentTokenStorage.update('agPrivateCockpit.sessionHighWaterMarksV2', sessionHighWaterMarks);
             persistentTokenStorage.update('agPrivateCockpit.maxPhysicalBytes', maxPhysicalBytes);
             persistentTokenStorage.update('agPrivateCockpit.globalHighWaterMarkV2', globalHighWaterMark);
@@ -664,10 +886,10 @@ function computeLiveTokenAnalytics() {
             activeConvId: active.cid,
             activeConvShort: active.cid.slice(0, 8) + '...',
             activeWorkspace: activeHwm.workspace || '',
-            activeRequests: activeHwm.reqs || 1,
-            activeUserTurns: (activeDbTelem && activeDbTelem.userTurns) ? activeDbTelem.userTurns : (activeHwm.reqs || 1),
-            activeModelSteps: activeHwm.steps || 1,
-            activeSteps: activeHwm.steps || 1,
+            activeRequests: activeHwm.reqs || 0,
+            activeUserTurns: (activeDbTelem && activeDbTelem.userTurns) ? activeDbTelem.userTurns : (activeHwm.reqs || 0),
+            activeModelSteps: activeHwm.steps || 0,
+            activeSteps: activeHwm.steps || 0,
             activePhysicalBytes: totalPhysicalBytes,
             activeWalBytes: active.walSize,
             activeDbBytes: active.dbSize,
@@ -715,6 +937,7 @@ function computeLiveTokenAnalytics() {
 module.exports = {
     decodeVarint,
     parseModelStepMetadata,
+    extractWorkspaceFromBlob,
     initTokenScannerStorage,
     tokenAnalyticsState,
     getTokenAnalyticsState,
