@@ -336,6 +336,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     const showGemini = cfg.get('showGemini', true);
     const showClaude = cfg.get('showClaude', true);
     const showSpeed  = cfg.get('showTokenSpeed', true);
+    const hideIdleSpd = cfg.get('hideIdleSpeed', false);
     const compact    = cfg.get('compactStatusBar', false);
     const warnPct    = cfg.get('warningThreshold', 50);
     const critPct    = cfg.get('criticalThreshold', 20);
@@ -354,7 +355,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
     // ⚡ Dirty-check signature: eliminates redundant StatusBar IPC broadcasts every 1.5s when idle
     const sig = [
-        lang, pal.mode, pal.bgHex, tipPal.mode, tipPal.bgHex, showGemini, showClaude, showSpeed, compact, warnPct, critPct,
+        lang, pal.mode, pal.bgHex, tipPal.mode, tipPal.bgHex, showGemini, showClaude, showSpeed, hideIdleSpd, compact, warnPct, critPct,
         liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.dataSource, liveQuotaState.lastSyncTime,
         gW, g5, g5Locked, gUnavail, cW, c5, c5Locked, cUnavail,
         liveQuotaState.gemini.weeklyTimeRemPct, liveQuotaState.claude.weeklyTimeRemPct,
@@ -443,8 +444,8 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
         sbC5h.hide();
     }
 
-    // 3. Speed
-    if (showSpeed) {
+    // 3. Speed (optionally auto-hides when idle to save status bar width)
+    if (showSpeed && (!hideIdleSpd || liveSpeedState.isStreaming)) {
         sbSpeedIcon.text = `$(zap)`;
         sbSpeedIcon.color = liveSpeedState.isStreaming ? pal.speedActive : pal.muted;
         sbSpeedIcon.backgroundColor = undefined;

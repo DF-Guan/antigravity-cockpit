@@ -657,6 +657,65 @@ try {
         `FM-31 [Feature 7]: Universal Multi-Theme StatusBar/Tooltip Decoupling & WCAG Contrast (${minRatioObserved.toFixed(2)}:1 >= 4.3:1)`,
         `modeOk=${modeOk}, minCR=${minRatioObserved.toFixed(2)}, vsLightSb=${JSON.stringify(vsLightSb)}, vsLightTip=${JSON.stringify(vsLightTip)}`
     );
+
+    // FM-32: Edge-triggered quota alerts (zero startup spam, critical/exhausted drop, 5h full recovery, zero duplicate repeat)
+    const alertService = require(path.join(projectRoot, 'src', 'services', 'alertService'));
+    alertService.resetAlertTracker();
+    const baseLive = {
+        isLive: true,
+        gemini: { unavailable: false, weeklyPercent: 78, fiveHourPercent: 60, fiveHourDisabled: false, weeklyResetTimeEn: 'in 4d', fiveHourResetTimeEn: 'in 2h' },
+        claude: { unavailable: false, weeklyPercent: 40, fiveHourPercent: 55, fiveHourDisabled: false, weeklyResetTimeEn: 'in 5d', fiveHourResetTimeEn: 'in 1h' }
+    };
+    const evInit = alertService.evaluateQuotaAlerts(baseLive, 'en');
+    const evDrop = alertService.evaluateQuotaAlerts({
+        isLive: true,
+        gemini: { unavailable: false, weeklyPercent: 75, fiveHourPercent: 100, fiveHourDisabled: false, weeklyResetTimeEn: 'in 4d', fiveHourResetTimeEn: 'Full' },
+        claude: { unavailable: false, weeklyPercent: 0, fiveHourPercent: 0, fiveHourDisabled: true, weeklyResetTimeEn: 'in 20h', fiveHourResetTimeEn: 'Locked' }
+    }, 'en');
+    const evRepeat = alertService.evaluateQuotaAlerts({
+        isLive: true,
+        gemini: { unavailable: false, weeklyPercent: 75, fiveHourPercent: 100, fiveHourDisabled: false, weeklyResetTimeEn: 'in 4d', fiveHourResetTimeEn: 'Full' },
+        claude: { unavailable: false, weeklyPercent: 0, fiveHourPercent: 0, fiveHourDisabled: true, weeklyResetTimeEn: 'in 20h', fiveHourResetTimeEn: 'Locked' }
+    }, 'en');
+    alertService.resetAlertTracker();
+    assert(
+        evInit.length === 0 &&
+        evDrop.some(e => e.pool === 'gemini' && e.type === '5h-recovered') &&
+        evDrop.some(e => e.pool === 'claude' && e.type === 'weekly-exhausted') &&
+        evRepeat.length === 0,
+        "FM-32 [Feature 7]: Edge-Triggered Quota Threshold & 5h Recovery Alerts (Zero Startup/Duplicate Spam)",
+        `init=${evInit.length}, drop=${JSON.stringify(evDrop.map(e => e.type))}, repeat=${evRepeat.length}`
+    );
+
+    // FM-33: Workspace aggregation, 7-day daily burn, sidebar WebviewViewProvider, and clipboard report export
+    const nowRef = Date.now();
+    const synthRows = [
+        { cid: 'a1', workspace: 'repo-alpha', isActive: true, mtime: nowRef, msgs: 10, inNum: 1000000, cachedNum: 900000, outNum: 50000, totalNum: 1050000 },
+        { cid: 'a2', workspace: 'repo-alpha', isActive: false, mtime: nowRef - 86400000, msgs: 5, inNum: 500000, cachedNum: 450000, outNum: 20000, totalNum: 520000 },
+        { cid: 'b1', workspace: 'repo-beta', isActive: false, mtime: nowRef - 2 * 86400000, msgs: 8, inNum: 400000, cachedNum: 300000, outNum: 10000, totalNum: 410000 }
+    ];
+    const wsAgg = tokenScanner.computeWorkspaceSummary(synthRows);
+    // Verify legacy partial dailyTotals (hasDailyTotals: false) safely falls back to full session total instead of dropping history
+    const legacyPartialCache = { a1: { hasDailyTotals: false, dailyTotals: { [new Date(nowRef).toISOString().slice(0, 10)]: 100 } } };
+    const burn7 = tokenScanner.computeDailyBurn(synthRows, legacyPartialCache, nowRef);
+    const hasSidebarContrib = Boolean(
+        pkg.contributes && pkg.contributes.views &&
+        pkg.contributes.views.agPrivateCockpitContainer &&
+        pkg.contributes.views.agPrivateCockpitContainer.some(v => v.id === 'agPrivateCockpit.sidebarView')
+    );
+    assert(
+        wsAgg.length === 2 &&
+        wsAgg[0].workspace === 'repo-alpha' && wsAgg[0].sessions === 2 && wsAgg[0].totalNum === 1570000 &&
+        burn7.length === 7 && burn7[6].isToday === true && burn7[6].totalNum === 1050000 &&
+        typeof dashboard.registerSidebarView === 'function' &&
+        hasSidebarContrib &&
+        htmlZh.includes('id="dailyBurnStrip"') &&
+        htmlZh.includes('id="tabBtnWorkspaces"') &&
+        htmlZh.includes('id="exportReportBtn"') &&
+        htmlZh.includes('function copyReport('),
+        "FM-33 [Feature 7]: Workspace Summary, 7-Day Burn, Sidebar View & Markdown Report Export",
+        `wsLen=${wsAgg.length}, burnLen=${burn7.length}, hasSidebar=${hasSidebarContrib}`
+    );
 } catch (e) {
     assert(false, "FM-10..30 [Feature 7]: v2.1.17 Regression Invariants", e.message);
 }

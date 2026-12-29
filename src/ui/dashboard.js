@@ -4,6 +4,10 @@ let currentPanel = undefined;
 let lastRenderedLang = null;
 let pendingSyncSnapshot = null;
 
+let currentSidebarView = undefined;
+let lastSidebarLang = null;
+let pendingSidebarSnapshot = null;
+
 function flushPendingSync() {
     if (!currentPanel || !pendingSyncSnapshot) return;
     const snap = pendingSyncSnapshot;
@@ -22,6 +26,67 @@ function flushPendingSync() {
             lang: snap.lang
         });
     } catch (_) { /* Explicit safe fallback: non-blocking */ }
+}
+
+function flushPendingSidebarSync() {
+    if (!currentSidebarView || !pendingSidebarSnapshot) return;
+    const snap = pendingSidebarSnapshot;
+    pendingSidebarSnapshot = null;
+    try {
+        if (snap.forceFullRender || snap.lang !== lastSidebarLang) {
+            lastSidebarLang = snap.lang;
+            currentSidebarView.webview.html = renderDashboardHtml(currentSidebarView.webview, snap.quota, snap.speed, snap.tokens, snap.lang);
+            return;
+        }
+        currentSidebarView.webview.postMessage({
+            type: 'telemetryLiveSync',
+            quota: snap.quota,
+            speed: snap.speed,
+            tokens: snap.tokens,
+            lang: snap.lang
+        });
+    } catch (_) { /* Explicit safe fallback: non-blocking */ }
+}
+
+function registerSidebarView(context, getStateFn, onCommand) {
+    if (!vscode.window || typeof vscode.window.registerWebviewViewProvider !== 'function') return null;
+    const provider = {
+        resolveWebviewView(webviewView) {
+            currentSidebarView = webviewView;
+            webviewView.webview.options = {
+                enableScripts: true,
+                localResourceRoots: context && context.extensionUri ? [context.extensionUri] : []
+            };
+            const st = getStateFn();
+            lastSidebarLang = st.lang;
+            pendingSidebarSnapshot = null;
+            webviewView.webview.html = renderDashboardHtml(webviewView.webview, st.quota, st.speed, st.tokens, st.lang);
+
+            webviewView.webview.onDidReceiveMessage(msg => {
+                if (onCommand && msg && msg.command) onCommand(msg.command, msg.text);
+            }, undefined, context.subscriptions);
+
+            if (typeof webviewView.onDidChangeVisibility === 'function') {
+                webviewView.onDidChangeVisibility(() => {
+                    if (webviewView.visible) flushPendingSidebarSync();
+                }, null, context.subscriptions);
+            }
+
+            webviewView.onDidDispose(() => {
+                if (currentSidebarView === webviewView) {
+                    currentSidebarView = undefined;
+                    pendingSidebarSnapshot = null;
+                }
+            }, null, context.subscriptions);
+        }
+    };
+    const disp = vscode.window.registerWebviewViewProvider('agPrivateCockpit.sidebarView', provider, {
+        webviewOptions: { retainContextWhenHidden: true }
+    });
+    if (context && Array.isArray(context.subscriptions)) {
+        context.subscriptions.push(disp);
+    }
+    return disp;
 }
 
 function showDashboard(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, onCommand) {
@@ -80,24 +145,44 @@ function updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsSta
     if (currentPanel) {
         if (currentPanel.visible === false && !forceFullRender) {
             pendingSyncSnapshot = { quota: liveQuotaState, speed: liveSpeedState, tokens: tokenAnalyticsState, lang: currentLang, forceFullRender: false };
-            return;
+        } else {
+            pendingSyncSnapshot = null;
+            try {
+                if (forceFullRender || currentLang !== lastRenderedLang) {
+                    lastRenderedLang = currentLang;
+                    currentPanel.webview.html = renderDashboardHtml(currentPanel.webview, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang);
+                } else {
+                    currentPanel.webview.postMessage({
+                        type: 'telemetryLiveSync',
+                        quota: liveQuotaState,
+                        speed: liveSpeedState,
+                        tokens: tokenAnalyticsState,
+                        lang: currentLang
+                    });
+                }
+            } catch (_) { /* Explicit safe fallback: non-blocking */ }
         }
-        pendingSyncSnapshot = null;
-        try {
-            if (forceFullRender || currentLang !== lastRenderedLang) {
-                lastRenderedLang = currentLang;
-                currentPanel.webview.html = renderDashboardHtml(currentPanel.webview, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang);
-                return;
-            }
-
-            currentPanel.webview.postMessage({
-                type: 'telemetryLiveSync',
-                quota: liveQuotaState,
-                speed: liveSpeedState,
-                tokens: tokenAnalyticsState,
-                lang: currentLang
-            });
-        } catch (_) { /* Explicit safe fallback: non-blocking */ }
+    }
+    if (currentSidebarView) {
+        if (currentSidebarView.visible === false && !forceFullRender) {
+            pendingSidebarSnapshot = { quota: liveQuotaState, speed: liveSpeedState, tokens: tokenAnalyticsState, lang: currentLang, forceFullRender: false };
+        } else {
+            pendingSidebarSnapshot = null;
+            try {
+                if (forceFullRender || currentLang !== lastSidebarLang) {
+                    lastSidebarLang = currentLang;
+                    currentSidebarView.webview.html = renderDashboardHtml(currentSidebarView.webview, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang);
+                } else {
+                    currentSidebarView.webview.postMessage({
+                        type: 'telemetryLiveSync',
+                        quota: liveQuotaState,
+                        speed: liveSpeedState,
+                        tokens: tokenAnalyticsState,
+                        lang: currentLang
+                    });
+                }
+            } catch (_) { /* Explicit safe fallback: non-blocking */ }
+        }
     }
 }
 
@@ -302,6 +387,8 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
         title:          isZh ? 'Antigravity 配额驾驶舱' : 'Antigravity Quota Cockpit',
         liveTag:        data.isLive ? (isZh ? '实时同频' : 'Live Sync') : (isZh ? '同步中' : 'Syncing'),
         btnLang:        isZh ? 'EN' : '中文',
+        btnExport:      isZh ? '复制报告' : 'Report',
+        btnExportTip:   isZh ? '复制本地脱敏 Markdown 审计摘要 (快捷键 C)' : 'Copy local Markdown telemetry report (Key: C)',
         btnSettings:    isZh ? '设置' : 'Settings',
         btnRefresh:     isZh ? '刷新' : 'Refresh',
 
@@ -383,6 +470,12 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
 
         historyTitle:   isZh ? '本机会话账本' : 'Session ledger',
         historyCount:   isZh ? `${tokens.globalConvsCount} 个会话 · 点击展开明细` : `${tokens.globalConvsCount} sessions · Click row to inspect`,
+        tabSessions:    isZh ? '按会话' : 'Sessions',
+        tabWorkspaces:  isZh ? '按项目' : 'Workspaces',
+        burnTitle:      isZh ? '7 天每日吞吐' : '7-day burn',
+        burnTodayLbl:   isZh ? '今日' : 'Today',
+        wsUnassigned:   isZh ? '未关联工作区' : 'Unassigned',
+        colWsSessions:  isZh ? '会话 / 缓存' : 'Sessions / Cache',
         filterPh:       isZh ? '筛选项目或会话 ID...' : 'Filter workspace or ID...',
         noMatchTxt:     isZh ? '没有匹配的会话记录' : 'No matching sessions',
         clearFilterTxt: isZh ? '清空筛选' : 'Clear filter',
@@ -395,6 +488,7 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
         footerKeyR:     isZh ? '刷新' : 'refresh',
         footerKeyF:     isZh ? '筛选' : 'filter',
         footerKeyE:     isZh ? '精度' : 'exact',
+        footerKeyC:     isZh ? '报告' : 'report',
         footerSync:     isZh ? '最后同步' : 'Last sync'
     };
 
@@ -493,6 +587,43 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
 
     const emptyLedgerHtml = `<div class="ledger-empty">${isZh ? '暂未检测到本地会话记录' : 'No local sessions detected yet'}</div>`;
     const noMatchHtml = `<div class="ledger-nomatch" id="ledgerNoMatch" style="display:none;"><span>${escapeHtml(t.noMatchTxt)}</span><button type="button" class="clear-filter-btn" onclick="clearLedgerFilter()">${escapeHtml(t.clearFilterTxt)}</button></div>`;
+
+    const burnArr = Array.isArray(tokens.dailyBurn) && tokens.dailyBurn.length === 7 ? tokens.dailyBurn : [];
+    const todayBurn = burnArr.find(d => d.isToday) || { label: '', totalFormatted: '0' };
+    const burnDefaultText = `${t.burnTodayLbl} ${todayBurn.totalFormatted}`;
+    const burnBarsHtml = burnArr.map(d => {
+        const h = d.pctHeight > 0 ? d.pctHeight : 0;
+        const barCls = d.isToday ? 'burn-bar is-today' : (h > 0 ? 'burn-bar' : 'burn-bar is-zero');
+        const tipLbl = `${d.label} · ${d.totalFormatted}`;
+        return `<div class="burn-col" data-tip="${escapeHtml(tipLbl)}" onmouseenter="hoverBurnDay(this.dataset.tip)" title="${escapeHtml(tipLbl)}">
+          <div class="burn-track"><span class="${barCls}" style="height:${h > 0 ? h : 8}%;"></span></div>
+          <span class="burn-day${d.isToday ? ' is-today' : ''}">${escapeHtml(d.label.slice(3))}</span>
+        </div>`;
+    }).join('');
+
+    const wsSummaryArr = Array.isArray(tokens.workspaceSummary) ? tokens.workspaceSummary : [];
+    const wsRowsHtml = wsSummaryArr.map(w => {
+        const label = w.isUnassigned ? t.wsUnassigned : w.workspace;
+        const clickAttr = w.isUnassigned ? '' : `onclick="jumpWorkspaceToSessions(this.dataset.ws)"`;
+        const dotCls = w.hasActive ? 'row-dot is-active' : 'row-dot';
+        const share = Math.max(4, Math.min(100, Number(w.sharePct) || 4));
+        const sessTxt = isZh ? `${w.sessions} 会话` : `${w.sessions} sess`;
+        return `<div class="ws-row${w.isUnassigned ? '' : ' is-clickable'}" data-ws="${escapeHtml(w.workspace)}" ${clickAttr}>
+          <div class="ws-row-main">
+            <span class="${dotCls}"></span>
+            <span class="ws-row-name">${escapeHtml(label)}</span>
+            <span class="ws-row-meta">${escapeHtml(sessTxt)} · ${escapeHtml(w.cacheHitPct)} KV</span>
+          </div>
+          <div class="ledger-nums">
+            <span class="num-col" data-label="${escapeHtml(t.colTurns)}">${w.turns}</span>
+            <span class="num-col token-val" data-label="${escapeHtml(t.colOut)}" data-compact="${escapeHtml(w.outFormatted)}" data-exact="${escapeHtml(w.outExact)}">${escapeHtml(w.outFormatted)}</span>
+            <span class="num-col num-tot-wrap" data-label="${escapeHtml(t.colTotal)}">
+              <span class="num-tot token-val" data-compact="${escapeHtml(w.totalFormatted)}" data-exact="${escapeHtml(w.totalExact)}">${escapeHtml(w.totalFormatted)}</span>
+              <span class="row-vol-track" aria-hidden="true"><span class="row-vol-fill${w.hasActive ? ' is-active' : ''}" style="width:${share}%;"></span></span>
+            </span>
+          </div>
+        </div>`;
+    }).join('');
 
     return `<!DOCTYPE html>
 <html lang="${isZh ? 'zh-CN' : 'en'}">
@@ -667,6 +798,15 @@ body.vscode-high-contrast, body.vscode-high-contrast-light {
   --shadow-card: none;
   --shadow-trough: none;
   --shadow-bay: none;
+}
+
+body.vscode-high-contrast .bar-track,
+body.vscode-high-contrast-light .bar-track,
+body.vscode-high-contrast .mix-bar,
+body.vscode-high-contrast-light .mix-bar,
+body.vscode-high-contrast .row-vol-track,
+body.vscode-high-contrast-light .row-vol-track {
+  border: 1px solid var(--border-subtle);
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2280,6 +2420,180 @@ body {
 
 .clear-filter-btn:active { transform: scale(0.96); }
 
+/* 7-Day Daily Burn Micro-Histogram Strip */
+.burn-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface-alt);
+}
+
+.burn-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.burn-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.burn-readout {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.burn-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 36px;
+}
+
+.burn-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 24px;
+  cursor: default;
+}
+
+.burn-track {
+  width: 14px;
+  height: 22px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.burn-bar {
+  display: block;
+  width: 100%;
+  border-radius: 3px 3px 1px 1px;
+  background: var(--c-cache-seg);
+  opacity: 0.72;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.burn-bar.is-today {
+  background: linear-gradient(180deg, var(--c-gemini-soft), var(--c-gemini-deep));
+  opacity: 0.95;
+}
+
+.burn-bar.is-zero {
+  opacity: 0.25;
+}
+
+@media (hover: hover) {
+  .burn-col:hover .burn-bar { opacity: 1; transform: scaleY(1.06); transform-origin: bottom; }
+  .ws-row.is-clickable:hover { background: var(--bg-hover); }
+  .seg-tab:hover:not(.is-active) { color: var(--ink-primary); }
+}
+
+.burn-day {
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 9px;
+  color: var(--ink-muted);
+  line-height: 1;
+}
+
+.burn-day.is-today {
+  color: var(--c-gemini);
+  font-weight: 600;
+}
+
+/* Segmented Ledger View Tabs (Sessions | Workspaces) */
+.ledger-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.seg-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.seg-tab {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 0;
+  border-radius: calc(var(--r-sm) - 2px);
+  padding: 3.5px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 130ms ease, background-color 130ms ease;
+}
+
+.seg-tab.is-active {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  transition: background-color 120ms ease;
+}
+
+.ws-row:last-child { border-bottom: 0; }
+.ws-row.is-clickable { cursor: pointer; }
+
+.ws-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
+.ws-row-name {
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.ws-row-meta {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tool-btn.is-copied {
+  color: var(--c-ok);
+  border-color: var(--c-ok);
+}
+
 /* Footer */
 .footer {
   display: flex;
@@ -2357,14 +2671,20 @@ body {
   .pace-legend { display: none; }
   .quota-card { padding: 15px; }
   .window-pct.is-primary { font-size: 22px; min-width: 50px; }
-  .metric-cell, .sub-cell, .mix-strip { padding-left: 14px; padding-right: 14px; }
-  .telemetry-head, .ledger-row { padding-left: 14px; padding-right: 14px; }
+  .metric-cell, .sub-cell, .mix-strip, .burn-strip { padding-left: 14px; padding-right: 14px; }
+  .burn-strip { flex-direction: column; align-items: stretch; gap: 8px; }
+  .burn-meta { flex-direction: row; justify-content: space-between; align-items: center; }
+  .burn-bars { justify-content: space-between; gap: 4px; width: 100%; }
+  .burn-col { flex: 1 1 0; width: auto; min-width: 16px; max-width: 28px; }
+  .burn-track { width: 100%; max-width: 14px; }
+  .telemetry-head, .ledger-row, .ws-row { padding-left: 14px; padding-right: 14px; }
   .ledger-detail { padding: 9px 14px 11px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ledger-filter-wrap { width: 100%; }
+  .ledger-controls { width: 100%; justify-content: space-between; }
+  .ledger-filter-wrap { flex: 1 1 140px; }
   .ledger-filter { width: 100%; }
   .ledger-head { display: none; }
-  .ledger-row { flex-direction: column; align-items: flex-start; gap: 6px; }
-  .ledger-id { width: 100%; flex-wrap: wrap; }
+  .ledger-row, .ws-row { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .ledger-id, .ws-row-main { width: 100%; flex-wrap: wrap; }
   .ledger-nums { width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; text-align: left; padding-left: 17px; }
   .num-tot-wrap { align-items: flex-start; }
   .row-vol-track { display: none; }
@@ -2375,6 +2695,12 @@ body {
 @container cockpit (max-width: 320px) {
   .btn-label { display: none; }
   .tool-btn { padding: 0 8px; }
+  .provider-logo { width: 28px; height: 28px; }
+  .provider-name { font-size: 13px; }
+  .ring-wrap, .ring-svg.ring-lg { width: 34px; height: 34px; }
+  .ring-center { font-size: 7.5px; }
+  .window-pct.is-primary { font-size: 20px; min-width: 44px; }
+  .window-gauge { gap: 7px; }
   .spark-svg { display: none; }
   .telemetry-breakdown { grid-template-columns: 1fr; }
   .sub-cell + .sub-cell { border-left: 0; border-top: 1px solid var(--border-subtle); }
@@ -2410,6 +2736,10 @@ body {
       </div>
     </div>
     <div class="toolbar">
+      <button type="button" class="tool-btn" id="exportReportBtn" onclick="copyReport(this)" title="${escapeHtml(t.btnExportTip)}" aria-label="${escapeHtml(t.btnExport)}">
+        <svg id="exportIco" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+        <span class="btn-label" id="exportBtnLbl">${escapeHtml(t.btnExport)}</span>
+      </button>
       <button type="button" class="tool-btn" onclick="toggleLang()" title="${isZh ? 'Switch to English' : '切换中文'}" aria-label="Toggle language">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
         <span class="btn-label">${escapeHtml(t.btnLang)}</span>
@@ -2716,6 +3046,14 @@ body {
           <span class="sub-hint" id="liveReqHint">${escapeHtml(t.reqHint)}</span>
         </div>
       </div>
+
+      <div class="burn-strip" id="dailyBurnStrip" onmouseleave="resetBurnReadout()" style="${burnArr.length === 7 ? '' : 'display:none;'}">
+        <div class="burn-meta">
+          <span class="burn-title">${escapeHtml(t.burnTitle)}</span>
+          <span class="burn-readout" id="burnReadout" data-default="${escapeHtml(burnDefaultText)}">${escapeHtml(burnDefaultText)}</span>
+        </div>
+        <div class="burn-bars" id="dailyBurnBars">${burnBarsHtml}</div>
+      </div>
     </div>
   </section>
 
@@ -2725,18 +3063,24 @@ body {
         <h2 class="sec-title">${escapeHtml(t.historyTitle)}</h2>
         <span class="sec-meta" id="ledgerCountMeta">${escapeHtml(t.historyCount)}</span>
       </div>
-      <div class="ledger-filter-wrap" id="ledgerFilterWrap">
-        <svg class="ledger-filter-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input type="search" id="ledgerFilterInput" class="ledger-filter" placeholder="${escapeHtml(t.filterPh)}" oninput="applyLedgerFilter()" aria-label="${escapeHtml(t.filterPh)}"/>
-        <kbd class="filter-kbd" aria-hidden="true">/</kbd>
-        <button type="button" class="filter-clear-ico" id="filterClearBtn" onclick="clearLedgerFilter()" aria-label="${escapeHtml(t.clearFilterTxt)}" title="${escapeHtml(t.clearFilterTxt)}">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
+      <div class="ledger-controls">
+        <div class="seg-tabs" role="tablist" aria-label="Ledger view">
+          <button type="button" class="seg-tab is-active" id="tabBtnSessions" role="tab" aria-selected="true" onclick="switchLedgerTab('sessions')">${escapeHtml(t.tabSessions)}</button>
+          <button type="button" class="seg-tab" id="tabBtnWorkspaces" role="tab" aria-selected="false" onclick="switchLedgerTab('workspaces')">${escapeHtml(t.tabWorkspaces)}</button>
+        </div>
+        <div class="ledger-filter-wrap" id="ledgerFilterWrap">
+          <svg class="ledger-filter-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="ledgerFilterInput" class="ledger-filter" placeholder="${escapeHtml(t.filterPh)}" oninput="applyLedgerFilter()" aria-label="${escapeHtml(t.filterPh)}"/>
+          <kbd class="filter-kbd" aria-hidden="true">/</kbd>
+          <button type="button" class="filter-clear-ico" id="filterClearBtn" onclick="clearLedgerFilter()" aria-label="${escapeHtml(t.clearFilterTxt)}" title="${escapeHtml(t.clearFilterTxt)}">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
       </div>
     </div>
 
     <div class="ledger-panel">
-      <div class="ledger-head">
+      <div class="ledger-head" id="sessionsLedgerHead">
         <button type="button" class="sort-btn is-sorted" data-sort="mtime" onclick="sortLedger('mtime', this)"><span>${escapeHtml(t.colSession)}</span><span class="sort-arrow">↓</span></button>
         <div class="ledger-cols">
           <button type="button" class="sort-btn" data-sort="turns" onclick="sortLedger('turns', this)"><span>${escapeHtml(t.colTurns)}</span><span class="sort-arrow"></span></button>
@@ -2744,9 +3088,20 @@ body {
           <button type="button" class="sort-btn" data-sort="tot" onclick="sortLedger('tot', this)"><span>${escapeHtml(t.colTotal)}</span><span class="sort-arrow"></span></button>
         </div>
       </div>
+      <div class="ledger-head" id="workspacesLedgerHead" style="display:none;">
+        <span>${escapeHtml(t.colWsSessions)}</span>
+        <div class="ledger-cols">
+          <span>${escapeHtml(t.colTurns)}</span>
+          <span>${escapeHtml(t.colOut)}</span>
+          <span>${escapeHtml(t.colTotal)}</span>
+        </div>
+      </div>
       <div class="ledger-body" id="sessionLedgerBody">
         ${realHistoryHtml || emptyLedgerHtml}
         ${noMatchHtml}
+      </div>
+      <div class="ledger-body" id="workspaceLedgerBody" style="display:none;">
+        ${wsRowsHtml || emptyLedgerHtml}
       </div>
     </div>
   </section>
@@ -2761,6 +3116,7 @@ body {
         <span class="key-hint"><kbd class="keycap">R</kbd>${escapeHtml(t.footerKeyR)}</span>
         <span class="key-hint"><kbd class="keycap">/</kbd>${escapeHtml(t.footerKeyF)}</span>
         <span class="key-hint"><kbd class="keycap">E</kbd>${escapeHtml(t.footerKeyE)}</span>
+        <span class="key-hint"><kbd class="keycap">C</kbd>${escapeHtml(t.footerKeyC)}</span>
       </span>
       <span id="liveSyncFooter" class="footer-sync">${escapeHtml(t.footerSync)}: ${escapeHtml(data.lastSyncTime)}</span>
     </span>
@@ -2779,9 +3135,14 @@ const BOLT_SVG = '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>';
 const LOCK_SVG = '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';
 let isExact = false;
 let lastLedgerSig = '';
+let lastWsSig = '';
+let lastBurnSig = '';
+let ledgerMode = 'sessions';
 let ledgerSortKey = 'mtime';
 let ledgerSortDir = -1;
 let totalLedgerCount = ${tokens.globalConvsCount || 0};
+let latestWsSummary = ${JSON.stringify(wsSummaryArr.slice(0, 8))};
+let latestDailyBurn = ${JSON.stringify(burnArr)};
 let sparkRawValues = ${JSON.stringify(Array.isArray(sparkSource) ? sparkSource.map(v => Number(v) || 0) : [])};
 let sparkCoordsCache = [];
 let sparkDefaultPeak = ${JSON.stringify(spark.peakLabel || '')};
@@ -2900,7 +3261,10 @@ function applyLedgerFilter() {
   }
   const countMeta = document.getElementById('ledgerCountMeta');
   if (countMeta) {
-    if (q) {
+    if (ledgerMode === 'workspaces') {
+      const wsCnt = Array.isArray(latestWsSummary) ? latestWsSummary.length : 0;
+      countMeta.innerText = isZh ? (wsCnt + ' 个项目 · 点击筛选会话') : (wsCnt + ' workspaces · Click to filter');
+    } else if (q) {
       countMeta.innerText = isZh ? ('匹配 ' + shown + ' / ' + totalLedgerCount + ' 个会话') : ('Showing ' + shown + ' / ' + totalLedgerCount + ' sessions');
     } else {
       countMeta.innerText = isZh ? (totalLedgerCount + ' 个会话 · 点击展开明细') : (totalLedgerCount + ' sessions · Click row to inspect');
@@ -2924,10 +3288,93 @@ function clearLedgerFilter() {
 function filterByWorkspace(ws) {
   const inp = document.getElementById('ledgerFilterInput');
   if (!inp || !ws) return;
+  if (ledgerMode !== 'sessions') switchLedgerTab('sessions');
   const cur = String(inp.value || '').trim().toLowerCase();
   const target = String(ws).trim();
   inp.value = (cur === target.toLowerCase()) ? '' : target;
   applyLedgerFilter();
+}
+
+function switchLedgerTab(mode) {
+  ledgerMode = mode === 'workspaces' ? 'workspaces' : 'sessions';
+  const isWs = ledgerMode === 'workspaces';
+  const sBtn = document.getElementById('tabBtnSessions');
+  const wBtn = document.getElementById('tabBtnWorkspaces');
+  const sHead = document.getElementById('sessionsLedgerHead');
+  const wHead = document.getElementById('workspacesLedgerHead');
+  const sBody = document.getElementById('sessionLedgerBody');
+  const wBody = document.getElementById('workspaceLedgerBody');
+  const fWrap = document.getElementById('ledgerFilterWrap');
+  if (sBtn) { sBtn.classList.toggle('is-active', !isWs); sBtn.setAttribute('aria-selected', !isWs ? 'true' : 'false'); }
+  if (wBtn) { wBtn.classList.toggle('is-active', isWs); wBtn.setAttribute('aria-selected', isWs ? 'true' : 'false'); }
+  if (sHead) sHead.style.display = isWs ? 'none' : '';
+  if (wHead) wHead.style.display = isWs ? '' : 'none';
+  if (sBody) sBody.style.display = isWs ? 'none' : '';
+  if (wBody) wBody.style.display = isWs ? '' : 'none';
+  if (fWrap) fWrap.style.display = isWs ? 'none' : '';
+  applyLedgerFilter();
+}
+
+function jumpWorkspaceToSessions(ws) {
+  if (!ws) return;
+  switchLedgerTab('sessions');
+  const inp = document.getElementById('ledgerFilterInput');
+  if (inp) {
+    inp.value = ws;
+    applyLedgerFilter();
+  }
+}
+
+function hoverBurnDay(tip) {
+  const el = document.getElementById('burnReadout');
+  if (el && tip) el.innerText = tip;
+}
+
+function resetBurnReadout() {
+  const el = document.getElementById('burnReadout');
+  if (el) el.innerText = el.getAttribute('data-default') || '';
+}
+
+function copyReport(btnEl) {
+  const txt = (id) => { const e = document.getElementById(id); return e ? String(e.innerText || '').trim() : '--'; };
+  const bt = String.fromCharCode(96);
+  const lines = [
+    isZh ? '# Antigravity 本地配额与物理遥测摘要' : '# Antigravity Local Quota & Telemetry Report',
+    '',
+    '- **Google Gemini**: 7d ' + bt + txt('gWeekVal') + bt + ' (' + txt('gWeekReset') + ') · 5h ' + bt + txt('g5hVal') + bt + ' (' + txt('g5hReset') + ')',
+    '- **Anthropic Claude**: 7d ' + bt + txt('cWeekVal') + bt + ' (' + txt('cWeekReset') + ') · 5h ' + bt + txt('c5hVal') + bt + ' (' + txt('c5hReset') + ')',
+    '- **' + (isZh ? '当前会话' : 'Active Session') + '**: ' + bt + txt('liveActiveTotal') + bt + ' (' + txt('mixRatioLabel') + ', ' + (isZh ? '输出 ' : 'Out ') + txt('liveOutputVal') + ', ' + txt('liveReqVal') + ')',
+    '- **' + (isZh ? '本机全局累计' : 'Machine Global') + '**: ' + bt + txt('liveGlobalTotal') + bt + ' (' + txt('liveGlobalSub') + ')',
+    '- **' + (isZh ? '流速' : 'Velocity') + '**: ' + txt('heroSpeedSub')
+  ];
+  if (Array.isArray(latestWsSummary) && latestWsSummary.length > 0) {
+    lines.push('', isZh ? '## 项目消耗 Top' : '## Top Workspaces');
+    latestWsSummary.slice(0, 5).forEach(w => {
+      const name = w.isUnassigned ? (isZh ? '未关联工作区' : 'Unassigned') : w.workspace;
+      lines.push('- ' + bt + name + bt + ': **' + w.totalFormatted + '** (' + w.sessions + (isZh ? ' 会话' : ' sessions') + ', ' + w.cacheHitPct + ' KV-Cache)');
+    });
+  }
+  if (Array.isArray(latestDailyBurn) && latestDailyBurn.length === 7) {
+    lines.push('', (isZh ? '## 7 天每日吞吐: ' : '## 7-Day Daily Burn: ') + latestDailyBurn.map(d => d.label + ' ' + bt + d.totalFormatted + bt).join(' · '));
+  }
+  const md = lines.join('\\n');
+  vscode.postMessage({ command: 'copyText', text: md });
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(md);
+  } catch (_) { /* Host clipboard handles fallback */ }
+  const b = btnEl || document.getElementById('exportReportBtn');
+  if (b) {
+    b.classList.add('is-copied');
+    const lbl = document.getElementById('exportBtnLbl');
+    const orig = lbl ? (b.getAttribute('data-orig') || lbl.innerText) : '';
+    if (lbl && !b.getAttribute('data-orig')) b.setAttribute('data-orig', orig);
+    if (lbl) lbl.innerText = isZh ? '已复制' : 'Copied';
+    clearTimeout(b._expTimer);
+    b._expTimer = setTimeout(() => {
+      b.classList.remove('is-copied');
+      if (lbl && b.getAttribute('data-orig')) lbl.innerText = b.getAttribute('data-orig');
+    }, 1500);
+  }
 }
 
 function focusMixSeg(seg) {
@@ -2976,12 +3423,15 @@ document.addEventListener('keydown', e => {
   if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') {
     e.preventDefault();
+    if (ledgerMode !== 'sessions') switchLedgerTab('sessions');
     const inp = document.getElementById('ledgerFilterInput');
     if (inp) inp.focus();
   } else if (e.key === 'r' || e.key === 'R') {
     refresh();
   } else if (e.key === 'e' || e.key === 'E') {
     togglePrecision();
+  } else if (e.key === 'c' || e.key === 'C') {
+    copyReport();
   }
 });
 
@@ -3231,6 +3681,62 @@ window.addEventListener('message', event => {
       }
       applyLedgerFilter();
     }
+
+    if (Array.isArray(tok.workspaceSummary)) {
+      latestWsSummary = tok.workspaceSummary.slice(0, 8);
+      const wsSig = tok.workspaceSummary.map(w => w.workspace + ':' + w.sessions + ':' + w.totalNum + ':' + w.hasActive).join('|');
+      if (wsSig !== lastWsSig) {
+        lastWsSig = wsSig;
+        const wsBody = document.getElementById('workspaceLedgerBody');
+        if (wsBody) {
+          const colT = isZh ? '轮次' : 'Turns';
+          const colO = isZh ? '输出' : 'Output';
+          const colTot = isZh ? '总吞吐' : 'Total';
+          const wsHtml = tok.workspaceSummary.map(w => {
+            const lbl = w.isUnassigned ? (isZh ? '未关联工作区' : 'Unassigned') : w.workspace;
+            const clickAttr = w.isUnassigned ? '' : ' onclick="jumpWorkspaceToSessions(this.dataset.ws)"';
+            const dotCls = w.hasActive ? 'row-dot is-active' : 'row-dot';
+            const share = Math.max(4, Math.min(100, Number(w.sharePct) || 4));
+            const sessTxt = isZh ? (w.sessions + ' 会话') : (w.sessions + ' sess');
+            const outShow = isExact ? w.outExact : w.outFormatted;
+            const totShow = isExact ? w.totalExact : w.totalFormatted;
+            return '<div class="ws-row' + (w.isUnassigned ? '' : ' is-clickable') + '" data-ws="' + esc(w.workspace) + '"' + clickAttr + '>'
+              + '<div class="ws-row-main"><span class="' + dotCls + '"></span><span class="ws-row-name">' + esc(lbl) + '</span><span class="ws-row-meta">' + esc(sessTxt) + ' · ' + esc(w.cacheHitPct) + ' KV</span></div>'
+              + '<div class="ledger-nums"><span class="num-col" data-label="' + colT + '">' + w.turns + '</span>'
+              + '<span class="num-col token-val" data-label="' + colO + '" data-compact="' + esc(w.outFormatted) + '" data-exact="' + esc(w.outExact) + '">' + esc(outShow) + '</span>'
+              + '<span class="num-col num-tot-wrap" data-label="' + colTot + '"><span class="num-tot token-val" data-compact="' + esc(w.totalFormatted) + '" data-exact="' + esc(w.totalExact) + '">' + esc(totShow) + '</span>'
+              + '<span class="row-vol-track"><span class="row-vol-fill' + (w.hasActive ? ' is-active' : '') + '" style="width:' + share + '%;"></span></span></span></div></div>';
+          }).join('');
+          wsBody.innerHTML = wsHtml || ('<div class="ledger-empty">' + (isZh ? '暂未检测到本地会话记录' : 'No local sessions detected yet') + '</div>');
+        }
+      }
+      if (ledgerMode === 'workspaces') applyLedgerFilter();
+    }
+
+    if (Array.isArray(tok.dailyBurn) && tok.dailyBurn.length === 7) {
+      latestDailyBurn = tok.dailyBurn;
+      const bSig = tok.dailyBurn.map(d => d.dateKey + ':' + d.totalNum).join('|');
+      if (bSig !== lastBurnSig) {
+        lastBurnSig = bSig;
+        const strip = document.getElementById('dailyBurnStrip');
+        const barsEl = document.getElementById('dailyBurnBars');
+        const rdEl = document.getElementById('burnReadout');
+        const td = tok.dailyBurn.find(d => d.isToday) || { totalFormatted: '0' };
+        const defTxt = (isZh ? '今日 ' : 'Today ') + td.totalFormatted;
+        if (strip) strip.style.display = '';
+        if (rdEl) { rdEl.setAttribute('data-default', defTxt); rdEl.innerText = defTxt; }
+        if (barsEl) {
+          barsEl.innerHTML = tok.dailyBurn.map(d => {
+            const h = d.pctHeight > 0 ? d.pctHeight : 0;
+            const cls = d.isToday ? 'burn-bar is-today' : (h > 0 ? 'burn-bar' : 'burn-bar is-zero');
+            const tip = d.label + ' · ' + d.totalFormatted;
+            return '<div class="burn-col" data-tip="' + esc(tip) + '" onmouseenter="hoverBurnDay(this.dataset.tip)" title="' + esc(tip) + '">'
+              + '<div class="burn-track"><span class="' + cls + '" style="height:' + (h > 0 ? h : 8) + '%;"></span></div>'
+              + '<span class="burn-day' + (d.isToday ? ' is-today' : '') + '">' + esc(d.label.slice(3)) + '</span></div>';
+          }).join('');
+        }
+      }
+    }
   }
 
   if (spd) {
@@ -3450,6 +3956,7 @@ window.addEventListener('message', event => {
 
 module.exports = {
     showDashboard,
+    registerSidebarView,
     updateDashboardIfOpen,
     showQuickOverview,
     renderDashboardHtml

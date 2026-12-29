@@ -66,9 +66,9 @@
 ### 5. 🎯 当前活跃会话隔离、零锁 SQLite 精确审计与极速扫描
 * **双代数据目录自动去重**：自动探测并去重合并新版 `~/.gemini/antigravity/` 与旧版 `~/.gemini/antigravity-ide/` 下的 `conversations/`（`.db` / `.db-wal` / `.pb`）与 `brain/` 目录，排除重复 `chunks/` 与临时媒体目录；
 * **零锁 `?immutable=1` 与主键分块 SQLite 审计**：对已归档的 WAL 库启用 `?immutable=1` URI 只读打开（彻底避免触碰 `0 字节` `.db-wal` 导致历史日期漂移），并对 100MB+ 大库按主键有界分块增量扫描（`~3ms/块`），精准还原新增输入、真实 KV-Cache 命中率、思考 Token、`512K` 上下文深度、真实步骤时间戳及所属工作区；
-* **联动比例构成条、示波流速图与后台零 IPC 节流**：内置可悬停联动高亮下方指标卡的三段式构成条（含缓存/思考 `2px` 比例微轨）、`512K` 上下文微表及带十字准星逐点读数的平滑贝塞尔流速曲线；驾驶舱切入后台不可见时自动停发 IPC，切回瞬间同步最新帧；
-* **全局历史累计总池**：独立呈现本机所有历史会话累加总和（Global Total），口径严密隔离，绝不混淆；
-* **📁 可排序/展开的会话账本与一键工作区筛选**：支持按项目名或会话 ID 即时筛选（`/`）、点击任意工作区胶囊一键切换仓库过滤、按时间/轮次/输出/总吞吐排序、鼠标或 `Enter`/`Space` 丝滑展开 7 项微指标芯片明细、一键复制完整 UUID，以及 `R` 刷新、`E` 切换全精度、`Esc` 清空搜索。
+* **联动比例构成条、7 天每日吞吐图与后台零 IPC 节流**：内置可悬停联动高亮下方指标卡的三段式构成条（含缓存/思考 `2px` 比例微轨）、**7 天每日吞吐微柱图**、`512K` 上下文微表及带十字准星逐点读数的平滑贝塞尔流速曲线；驾驶舱切入后台不可见时自动停发 IPC，切回瞬间同步最新帧；
+* **全局累计隔离 & 原生侧边栏常驻视图**：独立呈现本机所有历史会话累加总和，并支持在 **左侧 Activity Bar / 右侧辅助侧边栏** 常驻微缩版 `Antigravity Cockpit` 视图；
+* **📁 按会话 / 按项目双态账本与一键复制审计报告**：一键切换「**按会话 | 按项目**」仓库汇总榜，支持按项目名或会话 ID 即时筛选（`/`）、点击任意工作区胶囊一键过滤、鼠标或 `Enter`/`Space` 丝滑展开明细，以及快捷键 `C` 一键复制脱敏 Markdown 本地审计报告。
 
 ### 6. 🚀 SQLite 真实分步流速 & 物理微分引擎 (`t/s`)
 * **纳秒级真实分步流速测量**：直接解码 SQLite Protobuf 步骤的生成起止纳秒时间戳（`f6 → f7`）与真实输出 Token，精确计算上步真实流速（`lastStepTps`）、会话平均流速（`avgStepTps`）与最近 20 步真实流速波形，待机态同样清晰可读；
@@ -115,6 +115,8 @@ if (cockpitExt) {
 | `agPrivateCockpit.showGemini` | `true` | 是否在状态栏显示 Google Gemini 原生配额 |
 | `agPrivateCockpit.showClaude` | `true` | 是否在状态栏显示 Anthropic Claude 合作伙伴配额 |
 | `agPrivateCockpit.showTokenSpeed` | `true` | 是否在状态栏显示实时 Token 响应速率 (`t/s`) |
+| `agPrivateCockpit.hideIdleSpeed` | `false` | 待机 (`0 t/s`) 时自动隐藏速率项，开始流式生成时自动展开 |
+| `agPrivateCockpit.enableNotifications` | `true` | 额度跌破临界/耗尽或 5h 冲刺满血恢复 (`100%`) 时弹出边缘触发本地提醒 |
 | `agPrivateCockpit.compactStatusBar` | `false` | 极简模式（隐藏 5h 冲刺指标，仅显示图标与周配额） |
 | `agPrivateCockpit.refreshIntervalSeconds` | `15` | 后台探测刷新周期（秒，最低 5 秒） |
 | `agPrivateCockpit.warningThreshold` | `50` | 额度告警琥珀色预警阈值（%） |

@@ -1,5 +1,22 @@
 # Change Log (更新日志)
 
+## [2.1.19] - 2026-12-28
+### Added
+- **📌 原生侧边栏常驻驾驶舱视图 (`package.json`, `assets/sidebar-icon.svg`, `src/ui/dashboard.js`, `src/extension.js`)**:
+  - 在 Activity Bar 新增定制单色矢量图标与 `WebviewViewProvider`（`agPrivateCockpit.sidebarView`），可将驾驶舱直接常驻左侧/右侧边栏并自动适配窄屏布局，后台隐藏时零 IPC 消耗。
+- **📊 7 天每日吞吐微柱图 & 「按会话 | 按项目」仓库汇总账本 (`src/services/tokenScanner.js`, `src/ui/dashboard.js`)**:
+  - 在 SQLite 步骤解码中同步累加最近 7 天真实自然日吞吐量（`dailyBurn`），在遥测面板底部新增交互式 7 天微柱图；
+  - 会话账本新增「按会话 | 按项目」分段切换，`按项目` 视图按仓库聚合会话数、总轮次、KV-Cache 命中率与总消耗，点击任意仓库行可一键跳回该仓库会话明细。
+- **🔔 主动边缘触发本地配额提醒 & 一键复制 Markdown 审计报告 (`src/services/alertService.js`, `src/ui/dashboard.js`, `src/ui/statusBar.js`)**:
+  - 新增 `agPrivateCockpit.enableNotifications`（默认开启）：仅在额度首次跌破 `criticalThreshold` / 耗尽 (`0%`) 或 `5h` 冲刺满血恢复至 `100%` 时触发单次本地提醒（附「打开驾驶舱」直达按钮，启动建基线绝不刷屏）；
+  - 新增 `agPrivateCockpit.hideIdleSpeed`（默认关闭）：支持待机 `0 t/s` 时自动收起状态栏速率项节省宽度，流式生成瞬间自动展开；
+  - 驾驶舱顶栏新增「复制报告」（快捷键 `C`），一键生成本地脱敏 Markdown 配额与仓库审计摘要并复制至剪贴板。
+
+### Optimized & Fixed
+- **📦 VSIX 打包体积瘦身 97% (`.vscodeignore`)**: 排除仅用于 GitHub README 外链展示的 9 张大尺寸预览图与 `.github/`，保留运行时必需的图标与字体文件，安装包体积由 `3.94 MB` 降至 `~130 KB`。
+- **🛠️ 修复峰值缓存恢复上限不一致、自定义盘符 `agy.exe` 发现及高对比度边框 (`src/services/speedEngine.js`, `src/services/quotaService.js`, `src/ui/dashboard.js`, `.github/workflows/*.yml`)**:
+  - 对齐 `speedEngine` 重启恢复 `peakTps` 上限至 `<= 400`；`findAgyBinary()` 新增基于 `process.execPath` 推导同级 `resources/bin/agy.exe` 兜底；高对比度模式补齐进度条外框；CI / Release 改为动态扫描校验 `src/` 全部 `.js` 文件。
+
 ## [2.1.18] - 2026-12-28
 ### Changed & Polished
 - **🎨 驾驶舱精密仪表视觉二阶精炼 (`Warm Precision Instrument v2`, `src/ui/dashboard.js`)**:

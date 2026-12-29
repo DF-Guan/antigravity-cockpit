@@ -2,7 +2,7 @@
   "name": "antigravity-cockpit",
   "displayName": "Antigravity Private Cockpit – 100% Offline AI Quota Monitor",
   "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE & VS Code. Zero telemetry, zero external network requests, zero token leaks. Real-time Gemini & Claude quota tracker, physical token audit, and live velocity HUD.",
-  "version": "2.1.18",
+  "version": "2.1.19",
   "publisher": "DF-Guan",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -136,8 +136,36 @@
           "type": "boolean",
           "default": true,
           "description": "Toggle recent conversation Token Speed (t/s) indicator on status bar (default: true)."
+        },
+        "agPrivateCockpit.hideIdleSpeed": {
+          "type": "boolean",
+          "default": false,
+          "description": "Auto-hide the status bar speed readout when idle (0 t/s) and reveal it automatically while streaming (default: false)."
+        },
+        "agPrivateCockpit.enableNotifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show edge-triggered local alerts when quota drops below critical threshold / exhausts or when a 5h sprint bucket fully restores to 100% (default: true)."
         }
       }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agPrivateCockpitContainer",
+          "title": "Antigravity Cockpit",
+          "icon": "assets/sidebar-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "agPrivateCockpitContainer": [
+        {
+          "type": "webview",
+          "id": "agPrivateCockpit.sidebarView",
+          "name": "Quota & Telemetry"
+        }
+      ]
     },
     "icons": {
       "gemini-icon": {

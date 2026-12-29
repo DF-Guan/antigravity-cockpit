@@ -66,9 +66,9 @@
 ### 5. 🎯 Active Session Isolation, Immutable SQLite Audit & Fast Scanner
 * **Dual-Generation Data Root Deduplication**: Automatically discovers and deduplicates sessions across `~/.gemini/antigravity/` and legacy `~/.gemini/antigravity-ide/` (`conversations/` `.db`/`.db-wal`/`.pb` & `brain/`), excluding duplicate `chunks/` and temporary media directories;
 * **Zero-Lock `?immutable=1` & PK-Chunked SQLite Audit**: Opens archived WAL databases via `?immutable=1` URI (preventing `0-byte` `.db-wal` timestamp drift) and hydrates 100MB+ DBs via bounded primary-key chunks (`~3ms/chunk`) to extract authentic fresh input, prefix-cache hit ratios, thinking tokens, `512K` context depth, real protobuf step timestamps, and workspace names;
-* **Proportional Composition Strip & Visibility-Gated Sync**: Displays an interactive cross-linked 3-segment token composition trough (hover highlights corresponding metric cards + 2px cache/thinking micro-meters), `512K` context micro-gauge, interactive crosshair Bezier velocity sparkline, and zero-IPC background-tab throttling;
-* **Global Aggregate Separation**: Independently tracks machine-wide cumulative totals across all historical sessions without mixing scopes;
-* **📁 Sortable, Expandable Session Ledger & 1-Click Repo Filter**: Search by workspace or UUID (`/`), click any workspace pill to filter that repo in one click, sort by time/turns/output/total, expand any row via click or `Enter`/`Space` to inspect its 7-metric micro-chip drawer, copy full UUIDs in one click, or trigger `R` (refresh), `E` (exact integer precision), and `Esc` (clear filter).
+* **Proportional Composition Strip, 7-Day Burn & Visibility-Gated Sync**: Displays an interactive cross-linked 3-segment token composition trough (hover highlights corresponding metric cards + 2px cache/thinking micro-meters), a **7-day daily token burn micro-histogram**, `512K` context micro-gauge, interactive crosshair Bezier velocity sparkline, and zero-IPC background-tab throttling;
+* **Global Aggregate Separation & Native Sidebar View**: Independently tracks machine-wide cumulative totals and docks directly in the **Activity Bar / Secondary Sidebar** (`Antigravity Cockpit` view) alongside the full-width editor dashboard;
+* **📁 Sessions / Workspaces Ledger & One-Click Audit Export**: Toggle between **Sessions** and **Workspaces** aggregated leaderboard, filter by workspace or UUID (`/`), click any workspace pill to filter that repo, sort/expand rows via click or `Enter`/`Space`, or press `C` (`Report`) to copy a clean sanitized Markdown summary to clipboard.
 
 ### 6. 🚀 Real SQLite Step TPS & Differential Velocity Engine (`t/s`)
 * **Nanosecond Step TPS Measurement**: Decodes SQLite protobuf generation start/end timestamps (`f6 → f7`) alongside real output tokens to compute authentic per-step velocity (`lastStepTps`, `avgStepTps`, and a 20-step sparkline even when idle);
@@ -114,6 +114,8 @@ Customize the extension in Antigravity IDE / VS Code Settings (`agPrivateCockpit
 | `agPrivateCockpit.showGemini` | `true` | Show Google Gemini quota on status bar |
 | `agPrivateCockpit.showClaude` | `true` | Show Anthropic Claude partner quota on status bar |
 | `agPrivateCockpit.showTokenSpeed` | `true` | Show real-time Token generation velocity (`t/s`) |
+| `agPrivateCockpit.hideIdleSpeed` | `false` | Auto-hide speed indicator when idle (`0 t/s`) and reveal while streaming |
+| `agPrivateCockpit.enableNotifications` | `true` | Edge-triggered local alerts on critical/exhausted drops and 5h 100% recovery |
 | `agPrivateCockpit.compactStatusBar` | `false` | Compact mode (hide 5h sprint indicator; show weekly quota only) |
 | `agPrivateCockpit.refreshIntervalSeconds` | `15` | Background polling interval in seconds (minimum 5s) |
 | `agPrivateCockpit.warningThreshold` | `50` | Amber warning threshold percentage (%) |

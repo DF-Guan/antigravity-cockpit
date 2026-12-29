@@ -301,6 +301,15 @@ function readIncrementalDbTelemetry(cid, dbPath, dbSig, walSize, isActiveSession
         let sumGenOut = prev ? (prev.sumGenOut || 0) : 0;
         let lastStepTps = prev ? (prev.lastStepTps || 0) : 0;
         const recentStepTps = prev && Array.isArray(prev.recentStepTps) ? prev.recentStepTps.slice(-20) : [];
+        const dailyTotals = (prev && prev.hasDailyTotals && prev.dailyTotals && typeof prev.dailyTotals === 'object')
+            ? Object.assign({}, prev.dailyTotals)
+            : {};
+        const hasDailyTotals = prev ? Boolean(prev.hasDailyTotals) : (startIdx === -1);
+
+        const toDayKey = (ms) => {
+            const d = new Date(ms);
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        };
 
         for (const r of rows) {
             if (r.step_type === 14) {
@@ -320,6 +329,11 @@ function readIncrementalDbTelemetry(cid, dbPath, dbSig, walSize, isActiveSession
                         sumThought += u.thoughtTokens;
                         if (u.promptTokens > 0) lastPrompt = u.promptTokens;
                         if (u.stepTimeMs > latestStepTimeMs) latestStepTimeMs = u.stepTimeMs;
+                        const stepTok = u.freshTokens + u.cachedTokens + u.outputTokens;
+                        if (u.stepTimeMs > 0 && stepTok > 0) {
+                            const dk = toDayKey(u.stepTimeMs);
+                            dailyTotals[dk] = (dailyTotals[dk] || 0) + stepTok;
+                        }
                         if (u.measuredTps > 0) {
                             sumGenSec += u.genSec;
                             sumGenOut += u.outputTokens;
@@ -330,6 +344,12 @@ function readIncrementalDbTelemetry(cid, dbPath, dbSig, walSize, isActiveSession
                     }
                 }
             }
+        }
+
+        // Prune dailyTotals older than 14 days so globalState stays compact
+        const cutoffKey = toDayKey(now - 14 * 86400000);
+        for (const dk of Object.keys(dailyTotals)) {
+            if (dk < cutoffKey) delete dailyTotals[dk];
         }
 
         const avgStepTps = sumGenSec >= 1.0 ? Math.min(380, Number((sumGenOut / sumGenSec).toFixed(1))) : 0;
@@ -354,6 +374,8 @@ function readIncrementalDbTelemetry(cid, dbPath, dbSig, walSize, isActiveSession
             lastStepTps,
             avgStepTps,
             recentStepTps,
+            dailyTotals,
+            hasDailyTotals,
             workspace
         };
         dbExactCache[cid] = entry;
@@ -476,7 +498,7 @@ const sessionStepTracker = {};
 function initTokenScannerStorage(globalState) {
     if (globalState) {
         persistentTokenStorage = globalState;
-        const savedDbCache = globalState.get('agPrivateCockpit.dbExactCacheV2', {});
+        const savedDbCache = globalState.get('agPrivateCockpit.dbExactCacheV3', {});
         if (savedDbCache && typeof savedDbCache === 'object') {
             dbExactCache = Object.assign({}, savedDbCache);
         }
@@ -536,8 +558,98 @@ const tokenAnalyticsState = {
     globalTotalExact: '0',
     globalTotalNum: 0,
 
-    conversationsList: []
+    conversationsList: [],
+    workspaceSummary: [],
+    dailyBurn: []
 };
+
+function formatLocalDayKey(ms) {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function computeWorkspaceSummary(renderedList) {
+    const map = new Map();
+    for (const r of (renderedList || [])) {
+        const key = r.workspace ? String(r.workspace) : '';
+        const cur = map.get(key) || {
+            workspace: key,
+            isUnassigned: !key,
+            sessions: 0,
+            turns: 0,
+            inNum: 0,
+            cachedNum: 0,
+            outNum: 0,
+            totalNum: 0,
+            latestMtime: 0,
+            hasActive: false
+        };
+        cur.sessions += 1;
+        cur.turns += Number(r.msgs) || 0;
+        cur.inNum += Number(r.inNum) || 0;
+        cur.cachedNum += Number(r.cachedNum) || 0;
+        cur.outNum += Number(r.outNum) || 0;
+        cur.totalNum += Number(r.totalNum) || 0;
+        if ((r.mtime || 0) > cur.latestMtime) cur.latestMtime = r.mtime || 0;
+        if (r.isActive) cur.hasActive = true;
+        map.set(key, cur);
+    }
+    const list = Array.from(map.values()).sort((a, b) => (b.totalNum - a.totalNum) || (b.latestMtime - a.latestMtime));
+    const maxTot = list.reduce((acc, item) => Math.max(acc, item.totalNum || 0), 1);
+    return list.map(item => ({
+        workspace: item.workspace,
+        isUnassigned: item.isUnassigned,
+        sessions: item.sessions,
+        turns: item.turns,
+        cacheHitPct: formatHitRatio(item.cachedNum, item.inNum),
+        outNum: item.outNum,
+        outFormatted: fmt(item.outNum),
+        outExact: fmtExact(item.outNum),
+        totalNum: item.totalNum,
+        totalFormatted: fmt(item.totalNum),
+        totalExact: fmtExact(item.totalNum),
+        hasActive: item.hasActive,
+        sharePct: Math.max(4, Math.min(100, Math.round((item.totalNum / maxTot) * 100)))
+    }));
+}
+
+function computeDailyBurn(renderedList, dbCacheMap, nowMs = Date.now()) {
+    const daySums = {};
+    for (const r of (renderedList || [])) {
+        const cached = dbCacheMap && dbCacheMap[r.cid];
+        const dt = (cached && cached.hasDailyTotals && cached.dailyTotals && typeof cached.dailyTotals === 'object') ? cached.dailyTotals : null;
+        const keys = dt ? Object.keys(dt) : [];
+        if (keys.length > 0) {
+            for (const dk of keys) {
+                daySums[dk] = (daySums[dk] || 0) + (Number(dt[dk]) || 0);
+            }
+        } else if (r.mtime > 0 && r.totalNum > 0) {
+            const dk = formatLocalDayKey(r.mtime);
+            daySums[dk] = (daySums[dk] || 0) + r.totalNum;
+        }
+    }
+
+    const days = [];
+    const todayDate = new Date(nowMs);
+    todayDate.setHours(12, 0, 0, 0);
+    for (let offset = 6; offset >= 0; offset--) {
+        const d = new Date(todayDate.getTime() - offset * 86400000);
+        const dateKey = formatLocalDayKey(d.getTime());
+        const label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const totalNum = Math.max(0, Math.round(daySums[dateKey] || 0));
+        days.push({
+            dateKey,
+            label,
+            isToday: offset === 0,
+            totalNum,
+            totalFormatted: fmt(totalNum)
+        });
+    }
+    const maxDay = days.reduce((acc, d) => Math.max(acc, d.totalNum), 0);
+    return days.map(d => Object.assign(d, {
+        pctHeight: d.totalNum > 0 && maxDay > 0 ? Math.max(10, Math.round((d.totalNum / maxDay) * 100)) : 0
+    }));
+}
 
 function getTokenAnalyticsState() {
     return tokenAnalyticsState;
@@ -673,7 +785,9 @@ function computeLiveTokenAnalytics() {
                 globalTotalFormatted: '0',
                 globalTotalExact: '0',
                 globalTotalNum: 0,
-                conversationsList: []
+                conversationsList: [],
+                workspaceSummary: [],
+                dailyBurn: computeDailyBurn([], {}, Date.now())
             });
             return tokenAnalyticsState;
         }
@@ -732,8 +846,8 @@ function computeLiveTokenAnalytics() {
             let dbTelem = isTargetActive ? activeDbTelem : dbExactCache[c.cid];
 
             if (!isTargetActive && c.dbPath && NodeDatabaseSync) {
-                const needsHydrate = !dbTelem || !dbTelem.isComplete || dbTelem.dbSig !== c.dbSig;
-                if (needsHydrate && scanInvocationCount > 3 && hydratedChunks < 3 && (Date.now() - hydrateStart) < INACTIVE_HYDRATE_BUDGET_MS) {
+                const needsHydrate = !dbTelem || !dbTelem.isComplete || !dbTelem.hasDailyTotals || dbTelem.dbSig !== c.dbSig;
+                if (needsHydrate && scanInvocationCount >= 2 && hydratedChunks < 3 && (Date.now() - hydrateStart) < INACTIVE_HYDRATE_BUDGET_MS) {
                     dbTelem = readIncrementalDbTelemetry(c.cid, c.dbPath, c.dbSig, c.walSize, false);
                     hydratedChunks++;
                 }
@@ -830,6 +944,8 @@ function computeLiveTokenAnalytics() {
                 msgs: sHwm.reqs || 0,
                 modelSteps: sHwm.steps || 0,
                 cacheHitPct: formatHitRatio(sHwm.cached, sHwm.in),
+                inNum: sHwm.in || 0,
+                cachedNum: sHwm.cached || 0,
                 inFormatted: fmt(sHwm.in),
                 inExact: fmtExact(sHwm.in),
                 cachedFormatted: fmt(sHwm.cached),
@@ -853,6 +969,8 @@ function computeLiveTokenAnalytics() {
         const renderedList = rawRows.map(r => Object.assign(r, {
             sharePct: Math.max(3, Math.min(100, Math.round((r.totalNum / maxSessionTot) * 100)))
         }));
+        const workspaceSummary = computeWorkspaceSummary(renderedList);
+        const dailyBurn = computeDailyBurn(renderedList, dbExactCache, now);
 
         // Keep global total strictly consistent with the live set of retained conversations on disk
         globalHighWaterMark = Math.max(0, currentScanGlobalSum);
@@ -875,7 +993,7 @@ function computeLiveTokenAnalytics() {
         if (persistentTokenStorage && persistSig !== lastPersistedSig && (now - lastPersistTimestamp) >= 8000) {
             lastPersistedSig = persistSig;
             lastPersistTimestamp = now;
-            persistentTokenStorage.update('agPrivateCockpit.dbExactCacheV2', dbExactCache);
+            persistentTokenStorage.update('agPrivateCockpit.dbExactCacheV3', dbExactCache);
             persistentTokenStorage.update('agPrivateCockpit.sessionHighWaterMarksV2', sessionHighWaterMarks);
             persistentTokenStorage.update('agPrivateCockpit.maxPhysicalBytes', maxPhysicalBytes);
             persistentTokenStorage.update('agPrivateCockpit.globalHighWaterMarkV2', globalHighWaterMark);
@@ -924,7 +1042,9 @@ function computeLiveTokenAnalytics() {
             globalTotalExact: fmtExact(globalHighWaterMark),
             globalTotalNum: globalHighWaterMark,
 
-            conversationsList: renderedList
+            conversationsList: renderedList,
+            workspaceSummary,
+            dailyBurn
         });
 
         return tokenAnalyticsState;
@@ -938,6 +1058,8 @@ module.exports = {
     decodeVarint,
     parseModelStepMetadata,
     extractWorkspaceFromBlob,
+    computeWorkspaceSummary,
+    computeDailyBurn,
     initTokenScannerStorage,
     tokenAnalyticsState,
     getTokenAnalyticsState,

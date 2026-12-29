@@ -3,8 +3,9 @@ const { getEffectiveLang } = require('./utils/i18n');
 const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState, refreshPoolLiveCountdowns } = require('./services/quotaService');
 const { liveSpeedState, updateLiveSpeedEngine, initSpeedEngineStorage } = require('./services/speedEngine');
 const { tokenAnalyticsState, computeLiveTokenAnalytics, initTokenScannerStorage } = require('./services/tokenScanner');
+const { evaluateQuotaAlerts } = require('./services/alertService');
 const { initStatusBarItems, renderStatusBar, invalidateThemeCache } = require('./ui/statusBar');
-const { showDashboard, updateDashboardIfOpen, showQuickOverview } = require('./ui/dashboard');
+const { showDashboard, registerSidebarView, updateDashboardIfOpen, showQuickOverview } = require('./ui/dashboard');
 
 let refreshTimer;
 let speedTimer;
@@ -13,7 +14,7 @@ let lastQuotaFetchAt = 0;
 let wasStreaming = false;
 
 function activate(context) {
-    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.18';
+    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.19';
     console.log(`[Antigravity Private Cockpit] v${extVersion} 激活`);
 
     initTokenScannerStorage(context.globalState);
@@ -29,17 +30,25 @@ function activate(context) {
 
     initStatusBarItems(context, 'agPrivateCockpit.openDashboard');
 
+    const handleDashboardCommand = (cmd, payload) => {
+        if (cmd === 'refresh') fetchAndRefresh(context, true);
+        else if (cmd === 'openSettings') vscode.commands.executeCommand('agPrivateCockpit.openNativeSettings');
+        else if (cmd === 'toggleLang') setLanguage(context, currentLang === 'zh' ? 'en' : 'zh');
+        else if (cmd === 'openOfficialModelsDoc') vscode.env.openExternal(vscode.Uri.parse('https://antigravity.google/docs/models'));
+        else if (cmd === 'copyText' && payload && vscode.env && vscode.env.clipboard) {
+            vscode.env.clipboard.writeText(String(payload));
+        }
+    };
+
+    registerSidebarView(
+        context,
+        () => ({ quota: liveQuotaState, speed: liveSpeedState, tokens: tokenAnalyticsState, lang: currentLang }),
+        handleDashboardCommand
+    );
+
     context.subscriptions.push(
         vscode.commands.registerCommand('agPrivateCockpit.openDashboard', () => {
-            showDashboard(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, (cmd, payload) => {
-                if (cmd === 'refresh') fetchAndRefresh(context, true);
-                else if (cmd === 'openSettings') vscode.commands.executeCommand('agPrivateCockpit.openNativeSettings');
-                else if (cmd === 'toggleLang') setLanguage(context, currentLang === 'zh' ? 'en' : 'zh');
-                else if (cmd === 'openOfficialModelsDoc') vscode.env.openExternal(vscode.Uri.parse('https://antigravity.google/docs/models'));
-                else if (cmd === 'copyText' && payload && vscode.env && vscode.env.clipboard) {
-                    vscode.env.clipboard.writeText(String(payload));
-                }
-            });
+            showDashboard(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, handleDashboardCommand);
         }),
         vscode.commands.registerCommand('agPrivateCockpit.quickOverview', () => {
             showQuickOverview(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, {
@@ -151,6 +160,7 @@ async function fetchAndRefresh(context, manual = false) {
     lastQuotaFetchAt = now;
     computeLiveTokenAnalytics();
     await fetchLiveQuota(context, liveSpeedState);
+    evaluateQuotaAlerts(liveQuotaState, currentLang, () => vscode.commands.executeCommand('agPrivateCockpit.openDashboard'));
     renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
     updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
 

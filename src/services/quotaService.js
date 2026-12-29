@@ -4,7 +4,7 @@ const https = require('https');
 const { exec, execFile } = require('child_process');
 const { formatTime, formatClockHms, computeCountdownFromIso, formatLocalResetClock } = require('../utils/i18n');
 
-const MODEL_SCHEMA_VERSION = 2117;
+const MODEL_SCHEMA_VERSION = 2119;
 const WEEK_WINDOW_MS = 7 * 24 * 3600 * 1000;
 const FIVE_HOUR_WINDOW_MS = 5 * 3600 * 1000;
 
@@ -104,15 +104,20 @@ function findAgyBinary() {
     }
 
     const userHome = process.env.USERPROFILE || process.env.HOME || '';
+    const execDir = process.execPath ? path.dirname(process.execPath) : '';
     const candidates = process.platform === 'win32'
         ? [
             path.join(userHome, '.gemini', 'bin', 'agy.exe'),
+            execDir ? path.resolve(execDir, 'resources', 'bin', 'agy.exe') : '',
+            execDir ? path.resolve(execDir, '..', 'resources', 'bin', 'agy.exe') : '',
             path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity', 'resources', 'bin', 'agy.exe'),
             path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity-ide', 'resources', 'bin', 'agy.exe'),
             'agy.exe'
         ]
         : [
             path.join(userHome, '.gemini', 'bin', 'agy'),
+            execDir ? path.resolve(execDir, '..', 'Resources', 'app', 'bin', 'agy') : '',
+            execDir ? path.resolve(execDir, 'resources', 'bin', 'agy') : '',
             '/usr/local/bin/agy',
             '/opt/homebrew/bin/agy',
             '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',

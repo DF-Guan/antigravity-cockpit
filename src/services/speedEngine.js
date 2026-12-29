@@ -33,7 +33,7 @@ function initSpeedEngineStorage(globalState) {
     if (globalState) {
         persistentSpeedStorage = globalState;
         const savedPeak = globalState.get('agPrivateCockpit.peakTps', 0);
-        if (typeof savedPeak === 'number' && savedPeak > 0 && savedPeak <= 320) {
+        if (typeof savedPeak === 'number' && savedPeak > 0 && savedPeak <= 400) {
             liveSpeedState.peakTps = savedPeak;
         }
     }

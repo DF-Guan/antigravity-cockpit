@@ -1,7 +1,11 @@
 .git
 .gitignore
+.github/**
 .vscode/**
 .vscodeignore
+assets/dashboard_preview*.png
+assets/statusbar_banner*.png
+assets/statusbar_preview*.png
 **/*.map
 **/*.ts
 node_modules/**
