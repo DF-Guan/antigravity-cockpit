@@ -3,7 +3,7 @@ const { getEffectiveLang } = require('./utils/i18n');
 const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState, refreshPoolLiveCountdowns } = require('./services/quotaService');
 const { liveSpeedState, updateLiveSpeedEngine, initSpeedEngineStorage } = require('./services/speedEngine');
 const { tokenAnalyticsState, computeLiveTokenAnalytics, initTokenScannerStorage } = require('./services/tokenScanner');
-const { initStatusBarItems, renderStatusBar } = require('./ui/statusBar');
+const { initStatusBarItems, renderStatusBar, invalidateThemeCache } = require('./ui/statusBar');
 const { showDashboard, updateDashboardIfOpen, showQuickOverview } = require('./ui/dashboard');
 
 let refreshTimer;
@@ -13,7 +13,7 @@ let lastQuotaFetchAt = 0;
 let wasStreaming = false;
 
 function activate(context) {
-    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.17';
+    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.18';
     console.log(`[Antigravity Private Cockpit] v${extVersion} 激活`);
 
     initTokenScannerStorage(context.globalState);
@@ -64,6 +64,11 @@ function activate(context) {
 
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(e => {
+            if (e.affectsConfiguration('workbench.colorTheme') || e.affectsConfiguration('workbench.colorCustomizations')) {
+                invalidateThemeCache();
+                renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
+                updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, true);
+            }
             if (e.affectsConfiguration('agPrivateCockpit')) {
                 if (e.affectsConfiguration('agPrivateCockpit.defaultLanguage')) {
                     currentLang = getEffectiveLang();
@@ -76,12 +81,18 @@ function activate(context) {
         })
     );
 
+    const onThemeSurfaceChanged = () => {
+        invalidateThemeCache();
+        renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
+    };
     if (typeof vscode.window.onDidChangeActiveColorTheme === 'function') {
-        context.subscriptions.push(
-            vscode.window.onDidChangeActiveColorTheme(() => {
-                renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);
-            })
-        );
+        context.subscriptions.push(vscode.window.onDidChangeActiveColorTheme(onThemeSurfaceChanged));
+    }
+    if (typeof vscode.workspace.onDidChangeWorkspaceFolders === 'function') {
+        context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(onThemeSurfaceChanged));
+    }
+    if (vscode.debug && typeof vscode.debug.onDidChangeActiveDebugSession === 'function') {
+        context.subscriptions.push(vscode.debug.onDidChangeActiveDebugSession(onThemeSurfaceChanged));
     }
 
     renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, true);

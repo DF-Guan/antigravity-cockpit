@@ -500,7 +500,7 @@ try {
         `escapedWs=${escapedWs}, extractedWs=${extractedWs}`
     );
 
-    // FM-27: Webview single-quote & `data-cid` DOM injection guard
+    // FM-27: Webview single-quote & `data-cid` DOM injection guard + embedded <script> syntax verification
     const injTokens = Object.assign({}, tokenScanner.tokenAnalyticsState, {
         activeConvId: "safe'id",
         conversationsList: [
@@ -508,12 +508,25 @@ try {
         ]
     });
     const injHtml = dashboard.renderDashboardHtml({}, freePlanState, speedEngine.liveSpeedState, injTokens, 'en');
+    let embeddedScriptValid = false;
+    let embeddedScriptErr = '';
+    try {
+        for (const h of [htmlZh, htmlEn, injHtml]) {
+            const sm = h.match(/<script>([\s\S]*?)<\/script>/);
+            if (!sm) throw new Error('Missing <script> block');
+            new Function(sm[1]);
+        }
+        embeddedScriptValid = true;
+    } catch (se) {
+        embeddedScriptErr = se.message;
+    }
     assert(
+        embeddedScriptValid &&
         !injHtml.includes("onclick=\"copyCid('") &&
         injHtml.includes('data-cid="bad&#39;cid&quot;&lt;script&gt;"') &&
         !injHtml.includes('<script></div>'),
-        "FM-27 [Feature 7]: Webview Single-Quote Escaping & data-cid Attribute Binding",
-        "Found unsafe inline single-quote JS interpolation in dashboard HTML"
+        "FM-27 [Feature 7]: Webview Single-Quote Escaping, data-cid Binding & Embedded Script Syntax Guard",
+        `embeddedScriptValid=${embeddedScriptValid}, err=${embeddedScriptErr}`
     );
 
     // FM-28: Deterministic 24-hour HH:mm:ss clock format & authentic protobuf timestamp extraction
@@ -585,6 +598,64 @@ try {
         postedWhileHidden === 0 && postedAfterVisible === 1,
         "FM-30 [Feature 7]: Background Webview Visibility IPC Gating & Instant Resume Flush",
         `postedWhileHidden=${postedWhileHidden}, postedAfterVisible=${postedAfterVisible}`
+    );
+
+    // FM-31: Multi-theme Status Bar & Tooltip decoupling + WCAG contrast guard across colored/light/dark themes
+    const themeEngine = require(path.join(projectRoot, 'src', 'utils', 'themeEngine'));
+    const jsoncParsed = JSON.parse(themeEngine.stripJsonc('{"$schema":"vscode://schemas/color-theme",/* block */"a":1,// line\n}'));
+    const themeSamples = [
+        { name: 'Visual Studio Light', bg: '#007ACC', fg: '#FFFFFF', expectMode: 'colored-dark' },
+        { name: 'Quiet Light', bg: '#705697', fg: '#FFFFFF', expectMode: 'colored-dark' },
+        { name: 'Red', bg: '#700000', fg: '#FFFFFF', expectMode: 'colored-dark' },
+        { name: 'No-Folder Purple', bg: '#68217A', fg: '#FFFFFF', expectMode: 'colored-dark' },
+        { name: 'Light Modern', bg: '#F8F8F8', fg: '#3B3B3B', expectMode: 'light-neutral' },
+        { name: 'Solarized Light', bg: '#EEE8D5', fg: '#586E75', expectMode: 'light-neutral' },
+        { name: 'Tokyo Night Light', bg: '#D6D8DF', fg: '#363C4D', expectMode: 'light-neutral' },
+        { name: 'Monokai Dimmed', bg: '#505050', fg: '#CCCCCC', expectMode: 'dark-neutral' },
+        { name: 'Dark Modern', bg: '#181818', fg: '#CCCCCC', expectMode: 'dark-neutral' }
+    ];
+    let minRatioObserved = 99;
+    let modeOk = true;
+    for (const s of themeSamples) {
+        const pal = themeEngine.buildStatusBarPaletteForBg(s.bg, s.fg);
+        if (pal.mode !== s.expectMode) modeOk = false;
+        const bgRgb = themeEngine.parseHexColor(s.bg);
+        const fgRgb = themeEngine.parseHexColor(s.fg);
+        for (const col of [pal.gemini, pal.claude, pal.ok, pal.warn, pal.crit, pal.muted]) {
+            const cRgb = col ? themeEngine.parseHexColor(col) : fgRgb;
+            const cr = themeEngine.contrastRatio(cRgb, bgRgb);
+            if (cr < minRatioObserved) minRatioObserved = cr;
+        }
+    }
+    // Verify decoupled StatusBar (colored-dark #007ACC) vs Tooltip (light #F3F3F3) when workbench.colorTheme = 'Visual Studio Light'
+    const origGetConfig = vscodeMock.workspace.getConfiguration;
+    vscodeMock.window.activeColorTheme = { kind: 1 }; // Light
+    vscodeMock.workspace.getConfiguration = (section) => ({
+        get: (key, def) => {
+            if (section === 'workbench' && key === 'colorTheme') return 'Visual Studio Light';
+            if (section === 'workbench' && key === 'colorCustomizations') return {};
+            return def;
+        }
+    });
+    statusBar.invalidateThemeCache();
+    const vsLightSb = statusBar.getStatusBarPalette();
+    const vsLightTip = statusBar.getTooltipPalette();
+    vscodeMock.workspace.getConfiguration = origGetConfig;
+    vscodeMock.window.activeColorTheme = { kind: 2 };
+    statusBar.invalidateThemeCache();
+    assert(
+        jsoncParsed.$schema === 'vscode://schemas/color-theme' &&
+        modeOk &&
+        minRatioObserved >= 4.3 &&
+        vsLightSb.mode === 'colored-dark' &&
+        vsLightSb.ok === undefined &&
+        vsLightSb.muted === undefined &&
+        vsLightSb.useErrorBgOnCrit === true &&
+        vsLightTip.mode === 'light' &&
+        htmlZh.includes('--vscode-sideBar-background') &&
+        htmlZh.includes('color-mix('),
+        `FM-31 [Feature 7]: Universal Multi-Theme StatusBar/Tooltip Decoupling & WCAG Contrast (${minRatioObserved.toFixed(2)}:1 >= 4.3:1)`,
+        `modeOk=${modeOk}, minCR=${minRatioObserved.toFixed(2)}, vsLightSb=${JSON.stringify(vsLightSb)}, vsLightTip=${JSON.stringify(vsLightTip)}`
     );
 } catch (e) {
     assert(false, "FM-10..30 [Feature 7]: v2.1.17 Regression Invariants", e.message);

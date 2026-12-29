@@ -20,12 +20,12 @@
 
 ## 📸 界面实测预览 (Visual Preview)
 
-### 📍 1. 浅深自适应底部状态栏与极细进度条悬浮窗 (Status Bar HUD & Tooltip)
-> 官方矢量品牌图标 · 浅/深主题自动调色 · 粗细双态进度线与 7 天节奏差值 · 真实分步与物理微分测速 (`t/s`)
+### 📍 1. 全主题 WCAG 自适应底部状态栏与极细进度条悬浮窗 (Status Bar HUD & Tooltip)
+> 实时解析全系内置/第三方主题与自定义配色（状态栏与悬浮窗解耦算色） · 粗细双态进度线与 7 天节奏差值 · 真实分步与物理微分测速 (`t/s`)
 ![底部状态栏效果](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_zh.png)
 
 ### 🛸 2. 交互式可视化配额与纯物理 Token 驾驶舱 (Interactive Dashboard)
-> Warm Precision Instrument 精密仪表视觉 · 双环计时表盘与刻度槽进度条 · 可排序/展开会话账本 · 纯物理 SQLite 零锁审计
+> Warm Precision Instrument v2 · 原生主题色派生表面 (`color-mix()`) · 12 刻度 `7D` 计时表盘与内凹 `5h` 槽 · 可交互示波流速图与一键工作区筛选
 ![可视化驾驶舱](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_zh.png)
 
 ---
@@ -66,9 +66,9 @@
 ### 5. 🎯 当前活跃会话隔离、零锁 SQLite 精确审计与极速扫描
 * **双代数据目录自动去重**：自动探测并去重合并新版 `~/.gemini/antigravity/` 与旧版 `~/.gemini/antigravity-ide/` 下的 `conversations/`（`.db` / `.db-wal` / `.pb`）与 `brain/` 目录，排除重复 `chunks/` 与临时媒体目录；
 * **零锁 `?immutable=1` 与主键分块 SQLite 审计**：对已归档的 WAL 库启用 `?immutable=1` URI 只读打开（彻底避免触碰 `0 字节` `.db-wal` 导致历史日期漂移），并对 100MB+ 大库按主键有界分块增量扫描（`~3ms/块`），精准还原新增输入、真实 KV-Cache 命中率、思考 Token、`512K` 上下文深度、真实步骤时间戳及所属工作区；
-* **比例构成条、上下文微表与后台零 IPC 节流**：内置带内联占比的三段式物理构成条（前缀缓存 · 新增输入 · 思考与输出）、`512K` 上下文微表与渐变动效波形图；驾驶舱切入后台不可见时自动停发 IPC，切回瞬间同步最新帧；
+* **联动比例构成条、示波流速图与后台零 IPC 节流**：内置可悬停联动高亮下方指标卡的三段式构成条（含缓存/思考 `2px` 比例微轨）、`512K` 上下文微表及带十字准星逐点读数的平滑贝塞尔流速曲线；驾驶舱切入后台不可见时自动停发 IPC，切回瞬间同步最新帧；
 * **全局历史累计总池**：独立呈现本机所有历史会话累加总和（Global Total），口径严密隔离，绝不混淆；
-* **📁 可排序/展开的会话账本与快捷键**：支持按项目名或会话 ID 即时筛选（`/`）、按时间/轮次/输出/总吞吐一键排序、点击任意行展开 7 项微指标芯片明细、一键复制完整 UUID，以及 `R` 刷新、`E` 切换全精度、`Esc` 清空搜索。
+* **📁 可排序/展开的会话账本与一键工作区筛选**：支持按项目名或会话 ID 即时筛选（`/`）、点击任意工作区胶囊一键切换仓库过滤、按时间/轮次/输出/总吞吐排序、鼠标或 `Enter`/`Space` 丝滑展开 7 项微指标芯片明细、一键复制完整 UUID，以及 `R` 刷新、`E` 切换全精度、`Esc` 清空搜索。
 
 ### 6. 🚀 SQLite 真实分步流速 & 物理微分引擎 (`t/s`)
 * **纳秒级真实分步流速测量**：直接解码 SQLite Protobuf 步骤的生成起止纳秒时间戳（`f6 → f7`）与真实输出 Token，精确计算上步真实流速（`lastStepTps`）、会话平均流速（`avgStepTps`）与最近 20 步真实流速波形，待机态同样清晰可读；

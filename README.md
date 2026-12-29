@@ -20,12 +20,12 @@
 
 ## 📸 Visual Preview
 
-### 📍 1. Theme-Aware Status Bar HUD & Hairline-Bar Hover Tooltip
-> Official vector brand marks · Adaptive light & dark palette · Dual-weight hairline bars with 7-day pace delta · Real step & differential velocity (`t/s`)
+### 📍 1. Universal Multi-Theme Status Bar HUD & Hairline-Bar Hover Tooltip
+> Auto-adapts across all built-in & custom themes (WCAG 2.1 contrast guard) · Decoupled status bar & tooltip palettes · Dual-weight hairline bars with 7-day pace delta · Real step & differential velocity (`t/s`)
 ![Status Bar Integration](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_en.png)
 
 ### 🛸 2. Interactive Quota & Physical Token Dashboard
-> Warm Precision Instrument · Chronograph ring gauges & calibrated notch bars · Sortable expandable ledger · Pure physical SQLite immutable audit
+> Warm Precision Instrument v2 · Native theme-derived surfaces (`color-mix()`) · 12-tick `7D` chronograph dials & recessed `5h` bays · Interactive sparkline scrubber & 1-click workspace filtering
 ![Dashboard Preview](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_en.png)
 
 ---
@@ -66,9 +66,9 @@
 ### 5. 🎯 Active Session Isolation, Immutable SQLite Audit & Fast Scanner
 * **Dual-Generation Data Root Deduplication**: Automatically discovers and deduplicates sessions across `~/.gemini/antigravity/` and legacy `~/.gemini/antigravity-ide/` (`conversations/` `.db`/`.db-wal`/`.pb` & `brain/`), excluding duplicate `chunks/` and temporary media directories;
 * **Zero-Lock `?immutable=1` & PK-Chunked SQLite Audit**: Opens archived WAL databases via `?immutable=1` URI (preventing `0-byte` `.db-wal` timestamp drift) and hydrates 100MB+ DBs via bounded primary-key chunks (`~3ms/chunk`) to extract authentic fresh input, prefix-cache hit ratios, thinking tokens, `512K` context depth, real protobuf step timestamps, and workspace names;
-* **Proportional Composition Strip & Visibility-Gated Sync**: Displays an inline-percentage 3-segment token composition trough (Prefix Cache · Fresh Input · Reasoning & Output), `512K` context micro-gauge, gradient velocity sparkline, and zero-IPC background-tab throttling;
+* **Proportional Composition Strip & Visibility-Gated Sync**: Displays an interactive cross-linked 3-segment token composition trough (hover highlights corresponding metric cards + 2px cache/thinking micro-meters), `512K` context micro-gauge, interactive crosshair Bezier velocity sparkline, and zero-IPC background-tab throttling;
 * **Global Aggregate Separation**: Independently tracks machine-wide cumulative totals across all historical sessions without mixing scopes;
-* **📁 Sortable, Expandable Session Ledger & Keyboard Shortcuts**: Search by workspace or UUID (`/`), sort by time/turns/output/total, click any row to inspect its 7-metric micro-chip drawer, copy full UUIDs in one click, or trigger `R` (refresh), `E` (exact integer precision), and `Esc` (clear filter).
+* **📁 Sortable, Expandable Session Ledger & 1-Click Repo Filter**: Search by workspace or UUID (`/`), click any workspace pill to filter that repo in one click, sort by time/turns/output/total, expand any row via click or `Enter`/`Space` to inspect its 7-metric micro-chip drawer, copy full UUIDs in one click, or trigger `R` (refresh), `E` (exact integer precision), and `Esc` (clear filter).
 
 ### 6. 🚀 Real SQLite Step TPS & Differential Velocity Engine (`t/s`)
 * **Nanosecond Step TPS Measurement**: Decodes SQLite protobuf generation start/end timestamps (`f6 → f7`) alongside real output tokens to compute authentic per-step velocity (`lastStepTps`, `avgStepTps`, and a 20-step sparkline even when idle);

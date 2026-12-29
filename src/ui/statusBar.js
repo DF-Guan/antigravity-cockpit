@@ -1,48 +1,21 @@
 const vscode = require('vscode');
+const { resolveActiveThemeContext, invalidateThemeCache } = require('../utils/themeEngine');
 
 let sbGIcon, sbGWeekVal, sbG5h;
 let sbCIcon, sbCWeekVal, sbC5h;
 let sbSpeedIcon, sbSpeedVal;
 let lastRenderSignature = '';
 
-function isLightTheme() {
-    try {
-        const theme = vscode.window && vscode.window.activeColorTheme;
-        if (!theme) return false;
-        const kind = theme.kind;
-        const ctk = vscode.ColorThemeKind || { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 };
-        return kind === ctk.Light || kind === ctk.HighContrastLight;
-    } catch (_) {
-        /* Explicit safe fallback: default to dark palette */
-        return false;
-    }
+function getStatusBarPalette() {
+    return resolveActiveThemeContext().statusBarPalette;
+}
+
+function getTooltipPalette() {
+    return resolveActiveThemeContext().tooltipPalette;
 }
 
 function getThemePalette() {
-    if (isLightTheme()) {
-        return {
-            mode: 'light',
-            gemini: '#2563EB',
-            claude: '#C25532',
-            ok: '#15803D',
-            warn: '#B45309',
-            crit: '#DC2626',
-            muted: '#59534A',
-            track: '#9E9689',
-            speedActive: '#2563EB'
-        };
-    }
-    return {
-        mode: 'dark',
-        gemini: '#60A5FA',
-        claude: '#E07A57',
-        ok: '#4ADE80',
-        warn: '#FBBF24',
-        crit: '#F87171',
-        muted: '#9CA3AF',
-        track: '#3E4450',
-        speedActive: '#60A5FA'
-    };
+    return getTooltipPalette();
 }
 
 function initStatusBarItems(context, onClickCommand) {
@@ -65,12 +38,22 @@ function initStatusBarItems(context, onClickCommand) {
     });
 }
 
-function getNumberAlertColor(pct, warnPct, critPct) {
+function getNumberAlertColor(pct, warnPct, critPct, palOverride) {
     if (pct === null || pct === undefined) return undefined;
-    const pal = getThemePalette();
+    const pal = palOverride || getStatusBarPalette();
     if (pct < critPct) return pal.crit;
     if (pct < warnPct) return pal.warn;
     return pal.ok;
+}
+
+function getAlertBackgroundColor(pct, critPct, pal) {
+    if (!pal || !pal.useErrorBgOnCrit || pct === null || pct === undefined || pct >= critPct) {
+        return undefined;
+    }
+    if (typeof vscode.ThemeColor === 'function') {
+        return new vscode.ThemeColor('statusBarItem.errorBackground');
+    }
+    return undefined;
 }
 
 function compactModelLabel(name, stripPrefix) {
@@ -157,7 +140,7 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
     const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
     const warnPct = cfg.get('warningThreshold', 50);
     const critPct = cfg.get('criticalThreshold', 20);
-    const pal = getThemePalette();
+    const pal = getTooltipPalette();
 
     const tip = new vscode.MarkdownString();
     tip.isTrusted = true;
@@ -356,7 +339,9 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     const compact    = cfg.get('compactStatusBar', false);
     const warnPct    = cfg.get('warningThreshold', 50);
     const critPct    = cfg.get('criticalThreshold', 20);
-    const pal        = getThemePalette();
+    const themeCtx   = resolveActiveThemeContext();
+    const pal        = themeCtx.statusBarPalette;
+    const tipPal     = themeCtx.tooltipPalette;
 
     const gW = liveQuotaState.gemini.weeklyPercent;
     const g5 = liveQuotaState.gemini.fiveHourPercent;
@@ -369,7 +354,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
     // ⚡ Dirty-check signature: eliminates redundant StatusBar IPC broadcasts every 1.5s when idle
     const sig = [
-        lang, pal.mode, showGemini, showClaude, showSpeed, compact, warnPct, critPct,
+        lang, pal.mode, pal.bgHex, tipPal.mode, tipPal.bgHex, showGemini, showClaude, showSpeed, compact, warnPct, critPct,
         liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.dataSource, liveQuotaState.lastSyncTime,
         gW, g5, g5Locked, gUnavail, cW, c5, c5Locked, cUnavail,
         liveQuotaState.gemini.weeklyTimeRemPct, liveQuotaState.claude.weeklyTimeRemPct,
@@ -390,11 +375,13 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     if (showGemini) {
         sbGIcon.text = `$(gemini-icon)`;
         sbGIcon.color = pal.gemini;
+        sbGIcon.backgroundColor = undefined;
         sbGIcon.tooltip = tip;
         sbGIcon.show();
 
         sbGWeekVal.text = gW !== null ? `${gW}%` : (liveQuotaState.isLoading ? `...` : `--%`);
-        sbGWeekVal.color = getNumberAlertColor(gW, warnPct, critPct);
+        sbGWeekVal.color = getNumberAlertColor(gW, warnPct, critPct, pal);
+        sbGWeekVal.backgroundColor = getAlertBackgroundColor(gW, critPct, pal);
         sbGWeekVal.tooltip = tip;
         sbGWeekVal.show();
 
@@ -403,12 +390,14 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
         } else if (g5Locked) {
             sbG5h.text = `(5h --)`;
             sbG5h.color = pal.muted;
+            sbG5h.backgroundColor = undefined;
             sbG5h.tooltip = tip;
             sbG5h.show();
         } else {
             const g5Str = g5 !== null ? `${g5}%` : (liveQuotaState.isLoading ? `...` : `--%`);
             sbG5h.text = `(5h ${g5Str})`;
-            sbG5h.color = getNumberAlertColor(g5, warnPct, critPct);
+            sbG5h.color = getNumberAlertColor(g5, warnPct, critPct, pal);
+            sbG5h.backgroundColor = getAlertBackgroundColor(g5, critPct, pal);
             sbG5h.tooltip = tip;
             sbG5h.show();
         }
@@ -422,11 +411,13 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     if (showClaude) {
         sbCIcon.text = `$(claude-icon)`;
         sbCIcon.color = pal.claude;
+        sbCIcon.backgroundColor = undefined;
         sbCIcon.tooltip = tip;
         sbCIcon.show();
 
         sbCWeekVal.text = cUnavail ? `--` : (cW !== null ? `${cW}%` : (liveQuotaState.isLoading ? `...` : `--%`));
-        sbCWeekVal.color = cUnavail ? pal.muted : getNumberAlertColor(cW, warnPct, critPct);
+        sbCWeekVal.color = cUnavail ? pal.muted : getNumberAlertColor(cW, warnPct, critPct, pal);
+        sbCWeekVal.backgroundColor = cUnavail ? undefined : getAlertBackgroundColor(cW, critPct, pal);
         sbCWeekVal.tooltip = tip;
         sbCWeekVal.show();
 
@@ -435,12 +426,14 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
         } else if (c5Locked) {
             sbC5h.text = `(5h --)`;
             sbC5h.color = pal.muted;
+            sbC5h.backgroundColor = undefined;
             sbC5h.tooltip = tip;
             sbC5h.show();
         } else {
             const c5Str = c5 !== null ? `${c5}%` : (liveQuotaState.isLoading ? `...` : `--%`);
             sbC5h.text = `(5h ${c5Str})`;
-            sbC5h.color = getNumberAlertColor(c5, warnPct, critPct);
+            sbC5h.color = getNumberAlertColor(c5, warnPct, critPct, pal);
+            sbC5h.backgroundColor = getAlertBackgroundColor(c5, critPct, pal);
             sbC5h.tooltip = tip;
             sbC5h.show();
         }
@@ -454,6 +447,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     if (showSpeed) {
         sbSpeedIcon.text = `$(zap)`;
         sbSpeedIcon.color = liveSpeedState.isStreaming ? pal.speedActive : pal.muted;
+        sbSpeedIcon.backgroundColor = undefined;
         sbSpeedIcon.tooltip = tip;
         sbSpeedIcon.show();
 
@@ -464,6 +458,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
             sbSpeedVal.text = `0 t/s`;
             sbSpeedVal.color = pal.muted;
         }
+        sbSpeedVal.backgroundColor = undefined;
         sbSpeedVal.tooltip = tip;
         sbSpeedVal.show();
     } else {
@@ -478,5 +473,8 @@ module.exports = {
     buildUnifiedTooltip,
     escapeTooltipInlineText,
     getNumberAlertColor,
-    getThemePalette
+    getStatusBarPalette,
+    getTooltipPalette,
+    getThemePalette,
+    invalidateThemeCache
 };

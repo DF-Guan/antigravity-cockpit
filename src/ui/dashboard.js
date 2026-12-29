@@ -171,26 +171,43 @@ function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-const WEEK_RING_CIRC = 81.681; // 2 * PI * 13 (34x34 primary gauge)
-const FIVE_RING_CIRC = 59.690; // 2 * PI * 9.5 (26x26 secondary gauge)
+const WEEK_RING_CIRC = 103.673; // 2 * PI * 16.5 (44x44 primary chronograph dial)
 
 function ringOffset(pct, circ) {
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
     return (circ * (1 - clamped / 100)).toFixed(2);
 }
 
-function buildSparklinePoints(history, width = 104, height = 32) {
+function compactCardChip(name, brandPrefix, index) {
+    let s = String(name || '').replace(/\s*\(Thinking\)\s*/i, '').trim();
+    if (index > 0 && brandPrefix) {
+        s = s.replace(new RegExp(`^${brandPrefix}\\s+`, 'i'), '');
+    }
+    return s;
+}
+
+function buildSparklinePoints(history, width = 112, height = 36) {
     const arr = Array.isArray(history) && history.length >= 2 ? history : new Array(20).fill(0);
-    const maxVal = Math.max(60, ...arr);
+    const rawPeak = Math.max(0, ...arr);
+    const maxVal = Math.max(60, rawPeak);
     const stepX = width / (arr.length - 1);
     const coords = arr.map((v, idx) => ({
         x: Number((idx * stepX).toFixed(1)),
-        y: Number((height - 3.5 - (Math.max(0, v) / maxVal) * (height - 7)).toFixed(1))
+        y: Number((height - 3.5 - (Math.max(0, v) / maxVal) * (height - 17)).toFixed(1))
     }));
-    const line = coords.map(c => `${c.x},${c.y}`).join(' ');
-    const area = `0,${height} ${line} ${width},${height}`;
+    let line = `M ${coords[0].x},${coords[0].y}`;
+    for (let i = 1; i < coords.length - 1; i++) {
+        const mx = Number(((coords[i].x + coords[i + 1].x) / 2).toFixed(1));
+        const my = Number(((coords[i].y + coords[i + 1].y) / 2).toFixed(1));
+        line += ` Q ${coords[i].x},${coords[i].y} ${mx},${my}`;
+    }
     const last = coords[coords.length - 1] || { x: width, y: height - 3.5 };
-    return { line, area, lastX: last.x, lastY: last.y };
+    if (coords.length >= 2) {
+        line += ` L ${last.x},${last.y}`;
+    }
+    const area = `${line} L ${width},${height} L 0,${height} Z`;
+    const peakLabel = rawPeak > 0 ? `${Math.round(rawPeak)} t/s` : '';
+    return { line, area, lastX: last.x, lastY: last.y, peakLabel };
 }
 
 function computeTokenMixSegments(tokens) {
@@ -309,6 +326,8 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
         statusMuted:    isZh ? '未包含' : 'Not in plan',
         pausedLbl:      isZh ? '暂停' : 'Paused',
         paceTip:        isZh ? '刻度指针代表周期剩余时间比例；进度条位于指针右侧代表额度余量领先于时间进度' : 'Marker needle indicates remaining % of the reset window; bar past needle means surplus pace',
+        paceLegend:     isZh ? '时间基准' : 'Time pace',
+        wsFilterTip:    isZh ? '点击按此工作区一键筛选会话' : 'Click to filter sessions by this workspace',
         weekLabel:      isZh ? '7 天周额度' : 'Weekly limit',
         fiveLabel:      isZh ? '5 小时冲刺' : '5h limit',
         resetTimeG:     formatWeekResetDisplay(data.gemini),
@@ -364,14 +383,18 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
 
         historyTitle:   isZh ? '本机会话账本' : 'Session ledger',
         historyCount:   isZh ? `${tokens.globalConvsCount} 个会话 · 点击展开明细` : `${tokens.globalConvsCount} sessions · Click row to inspect`,
-        filterPh:       isZh ? '筛选项目或会话 ID (/) ...' : 'Filter workspace or ID (/)...',
+        filterPh:       isZh ? '筛选项目或会话 ID...' : 'Filter workspace or ID...',
+        noMatchTxt:     isZh ? '没有匹配的会话记录' : 'No matching sessions',
+        clearFilterTxt: isZh ? '清空筛选' : 'Clear filter',
         colSession:     isZh ? '会话 / 工作区' : 'Session & workspace',
         colTurns:       isZh ? '轮次' : 'Turns',
         colOut:         isZh ? '输出' : 'Output',
         colTotal:       isZh ? '总吞吐' : 'Total',
 
         footerSafe:     isZh ? '100% 纯本地离线运行 · 零外部遥测' : '100% Local & Offline · Zero Telemetry',
-        footerKeys:     isZh ? 'R 刷新 · / 搜索 · E 精度' : 'R refresh · / filter · E exact',
+        footerKeyR:     isZh ? '刷新' : 'refresh',
+        footerKeyF:     isZh ? '筛选' : 'filter',
+        footerKeyE:     isZh ? '精度' : 'exact',
         footerSync:     isZh ? '最后同步' : 'Last sync'
     };
 
@@ -399,33 +422,41 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
     const gStat = poolStatusMeta(gW, g5, g5Locked, gUnavail);
     const cStat = poolStatusMeta(cW, c5, c5Locked, cUnavail);
 
-    const gWColor = gUnavail ? 'transparent' : strokeTone(gW, 'var(--c-gemini)');
-    const g5Color = g5Locked ? 'transparent' : strokeTone(g5, 'var(--c-gemini)');
-    const cWColor = cUnavail ? 'transparent' : strokeTone(cW, 'var(--c-claude)');
-    const c5Color = c5Locked ? 'transparent' : strokeTone(c5, 'var(--c-claude)');
+    const gWColor = (gUnavail || gW <= 0) ? 'transparent' : strokeTone(gW, 'var(--c-gemini)');
+    const g5Color = (g5Locked || g5 <= 0) ? 'transparent' : strokeTone(g5, 'var(--c-gemini)');
+    const cWColor = (cUnavail || cW <= 0) ? 'transparent' : strokeTone(cW, 'var(--c-claude)');
+    const c5Color = (c5Locked || c5 <= 0) ? 'transparent' : strokeTone(c5, 'var(--c-claude)');
 
     const gWFillCls = gUnavail ? '' : barFillClass(gW, 'gemini');
     const g5FillCls = g5Locked ? '' : barFillClass(g5, 'gemini');
     const cWFillCls = cUnavail ? '' : barFillClass(cW, 'claude');
     const c5FillCls = c5Locked ? '' : barFillClass(c5, 'claude');
 
-    const gChipsHtml = gModelsList.map(m => `<span class="model-chip">${escapeHtml(m)}</span>`).join('');
-    const cChipsHtml = cModelsList.map(m => `<span class="model-chip">${escapeHtml(m)}</span>`).join('');
+    const gChipsHtml = gModelsList.map((m, idx) => `<span class="model-chip" title="${escapeHtml(m)}">${escapeHtml(compactCardChip(m, 'Gemini', idx))}</span>`).join('');
+    const cHasThinking = cModelsList.some(m => /thinking/i.test(m));
+    const cChipsHtml = cModelsList.map((m, idx) => `<span class="model-chip" title="${escapeHtml(m)}">${escapeHtml(compactCardChip(m, 'Claude', idx))}</span>`).join('')
+        + (cHasThinking ? `<span class="model-chip is-meta">Thinking</span>` : '');
 
     const sparkSource = speed.isStreaming
         ? speed.history
         : ((Array.isArray(speed.recentStepTps) && speed.recentStepTps.length >= 2) ? speed.recentStepTps : speed.history);
     const hasMeasuredIdleSpark = !speed.isStreaming && Array.isArray(speed.recentStepTps) && speed.recentStepTps.length >= 2;
-    const spark = buildSparklinePoints(sparkSource, 104, 32);
+    const spark = buildSparklinePoints(sparkSource, 112, 36);
     const mix = computeTokenMixSegments(tokens);
+    const cacheHitMeterPct = tokens.activeInputNum > 0
+        ? Math.max(0, Math.min(100, Math.round((tokens.activeCachedNum / tokens.activeInputNum) * 100)))
+        : 0;
+    const thoughtMeterPct = tokens.activeOutputNum > 0
+        ? Math.max(0, Math.min(100, Math.round((tokens.activeThoughtNum / tokens.activeOutputNum) * 100)))
+        : 0;
 
     const realHistoryHtml = (tokens.conversationsList || []).map(r => {
         const dotClass = r.isActive ? 'row-dot is-active' : 'row-dot';
         const activeTag = r.isActive ? `<span class="row-tag">${isZh ? '当前' : 'Active'}</span>` : '';
-        const wsBadge = r.workspace ? `<span class="row-ws" title="${escapeHtml(r.workspace)}">${escapeHtml(r.workspace)}</span>` : '';
+        const wsBadge = r.workspace ? `<button type="button" class="row-ws" data-ws="${escapeHtml(r.workspace)}" onclick="event.stopPropagation(); filterByWorkspace(this.dataset.ws)" title="${escapeHtml(t.wsFilterTip)} (${escapeHtml(r.workspace)})">${escapeHtml(r.workspace)}</button>` : '';
         const share = Math.max(3, Math.min(100, Number(r.sharePct) || 4));
         const searchKey = `${r.cid} ${r.workspace || ''}`.toLowerCase();
-        const detailHtml = `<div class="ledger-detail">
+        const detailHtml = `<div class="ledger-drawer"><div class="ledger-drawer-inner"><div class="ledger-detail">
           <div class="det-chip"><span class="det-k">${isZh ? '输入' : 'Input'}</span><span class="det-v">${escapeHtml(r.inFormatted || '--')}</span></div>
           <div class="det-chip"><span class="det-k">${isZh ? '缓存命中' : 'Cache hit'}</span><span class="det-v">${escapeHtml(r.cachedFormatted || '--')} <em>${escapeHtml(r.cacheHitPct || '0%')}</em></span></div>
           <div class="det-chip"><span class="det-k">${isZh ? '新增输入' : 'Fresh in'}</span><span class="det-v">${escapeHtml(r.freshFormatted || '--')}</span></div>
@@ -433,9 +464,9 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
           <div class="det-chip"><span class="det-k">${isZh ? '模型调用' : 'Calls'}</span><span class="det-v">${r.modelSteps || r.msgs || 0}</span></div>
           <div class="det-chip"><span class="det-k">${isZh ? '上下文' : 'Context'}</span><span class="det-v">${escapeHtml(r.contextFormatted || '--')}</span></div>
           ${r.avgTps > 0 ? `<div class="det-chip"><span class="det-k">${isZh ? '平均流速' : 'Avg TPS'}</span><span class="det-v">${r.avgTps} t/s</span></div>` : ''}
-        </div>`;
+        </div></div></div>`;
         return `<div class="ledger-entry${r.isActive ? ' is-current' : ''}" data-cid="${escapeHtml(r.cid)}" data-search="${escapeHtml(searchKey)}" data-mtime="${r.mtime || 0}" data-turns="${r.msgs || 0}" data-out="${r.outNum || 0}" data-tot="${r.totalNum || 0}">
-          <div class="ledger-row" onclick="toggleLedgerRow(this, event)">
+          <div class="ledger-row" role="button" tabindex="0" aria-expanded="false" onclick="toggleLedgerRow(this, event)" onkeydown="onLedgerRowKey(this, event)">
             <div class="ledger-id">
               <svg class="row-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
               <span class="${dotClass}"></span>
@@ -461,6 +492,7 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
     }).join('');
 
     const emptyLedgerHtml = `<div class="ledger-empty">${isZh ? '暂未检测到本地会话记录' : 'No local sessions detected yet'}</div>`;
+    const noMatchHtml = `<div class="ledger-nomatch" id="ledgerNoMatch" style="display:none;"><span>${escapeHtml(t.noMatchTxt)}</span><button type="button" class="clear-filter-btn" onclick="clearLedgerFilter()">${escapeHtml(t.clearFilterTxt)}</button></div>`;
 
     return `<!DOCTYPE html>
 <html lang="${isZh ? 'zh-CN' : 'en'}">
@@ -476,21 +508,26 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
   --r-sm: 8px;
   --r-md: 13px;
   --r-pill: 999px;
+}
 
-  /* Obsidian Tactile Instrument Palette */
-  --bg-canvas: var(--vscode-editor-background, #0F0F0E);
-  --dot-grid: rgba(255, 255, 255, 0.032);
-  --bg-surface: #171715;
-  --bg-surface-alt: #131311;
-  --bg-well: rgba(255, 255, 255, 0.032);
-  --bg-hover: rgba(255, 255, 255, 0.056);
-  --bg-chip: rgba(255, 255, 255, 0.055);
-  --border-subtle: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 10px 28px rgba(0, 0, 0, 0.28);
-  --shadow-trough: inset 0 1px 2px rgba(0, 0, 0, 0.42);
+body {
+  /* Native Theme-Derived Dark Surface Hierarchy (scoped on body so --vscode-* variables on html OR body always resolve!) */
+  --theme-ed-bg: var(--vscode-editor-background, #0D0D0C);
+  --theme-ed-fg: var(--vscode-editor-foreground, #F3F0EA);
+  --bg-canvas: var(--theme-ed-bg);
+  --dot-grid: rgba(244, 240, 232, 0.032);
+  --bg-surface: #161614;
+  --bg-surface-alt: #111110;
+  --bg-well: #121210;
+  --bg-hover: rgba(244, 240, 232, 0.055);
+  --bg-chip: rgba(244, 240, 232, 0.055);
+  --border-subtle: rgba(244, 240, 232, 0.08);
+  --border-strong: rgba(244, 240, 232, 0.165);
+  --shadow-card: inset 0 1px 0 rgba(255, 252, 245, 0.065), 0 10px 28px rgba(0, 0, 0, 0.30);
+  --shadow-trough: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-bay: inset 0 1px 3px rgba(0, 0, 0, 0.28);
 
-  --ink-primary: var(--vscode-editor-foreground, #F3F0EA);
+  --ink-primary: var(--theme-ed-fg);
   --ink-secondary: #B8B2A7;
   --ink-muted: var(--vscode-descriptionForeground, #857F76);
 
@@ -525,20 +562,44 @@ function renderDashboardHtml(webview, data, speed, tokens, lang) {
   --bar-tip-glint: rgba(255, 255, 255, 0.82);
 }
 
+@supports (background: color-mix(in srgb, #000, #fff)) {
+  body {
+    --bg-surface: color-mix(in srgb, var(--theme-ed-bg) 93.5%, #FFFFFF);
+    --bg-surface-alt: color-mix(in srgb, var(--theme-ed-bg) 91%, #000000);
+    --bg-well: color-mix(in srgb, var(--theme-ed-bg) 82%, #000000);
+    --bg-hover: color-mix(in srgb, var(--theme-ed-fg) 6%, transparent);
+    --bg-chip: color-mix(in srgb, var(--theme-ed-fg) 5.5%, transparent);
+    --border-subtle: color-mix(in srgb, var(--theme-ed-fg) 8.5%, transparent);
+    --border-strong: color-mix(in srgb, var(--theme-ed-fg) 18%, transparent);
+    --dot-grid: color-mix(in srgb, var(--theme-ed-fg) 4%, transparent);
+    --ink-secondary: color-mix(in srgb, var(--theme-ed-fg) 76%, var(--bg-surface));
+    --ink-muted: color-mix(in srgb, var(--theme-ed-fg) 58%, var(--bg-surface));
+    --track-bg: color-mix(in srgb, var(--theme-ed-fg) 9%, transparent);
+    --track-notch: color-mix(in srgb, var(--theme-ed-fg) 15%, transparent);
+    --ring-track: color-mix(in srgb, var(--theme-ed-fg) 12%, transparent);
+    --ring-ticks: color-mix(in srgb, var(--theme-ed-fg) 20%, transparent);
+    --pace-tick: color-mix(in srgb, var(--theme-ed-fg) 80%, transparent);
+  }
+}
+
 body.vscode-light, body.vscode-high-contrast-light {
-  --bg-canvas: var(--vscode-editor-background, #F2EFE8);
+  --theme-ed-bg: var(--vscode-editor-background, #FFFFFF);
+  --theme-sb-bg: var(--vscode-sideBar-background, var(--vscode-editorWidget-background, #F2EFE8));
+  --theme-ed-fg: var(--vscode-editor-foreground, #1A1715);
+  --bg-canvas: var(--theme-sb-bg);
   --dot-grid: rgba(28, 25, 23, 0.045);
   --bg-surface: #FFFFFF;
-  --bg-surface-alt: #F8F6F1;
-  --bg-well: #F4F1EA;
-  --bg-hover: rgba(28, 25, 23, 0.045);
+  --bg-surface-alt: #F6F3EC;
+  --bg-well: #EFECE3;
+  --bg-hover: rgba(28, 25, 23, 0.046);
   --bg-chip: rgba(28, 25, 23, 0.052);
-  --border-subtle: rgba(28, 25, 23, 0.092);
-  --border-strong: rgba(28, 25, 23, 0.18);
-  --shadow-card: 0 1px 3px rgba(28, 25, 23, 0.10), 0 8px 22px rgba(28, 25, 23, 0.048);
+  --border-subtle: rgba(28, 25, 23, 0.088);
+  --border-strong: rgba(28, 25, 23, 0.175);
+  --shadow-card: 0 1px 3px rgba(28, 25, 23, 0.10), 0 10px 24px rgba(28, 25, 23, 0.05);
   --shadow-trough: inset 0 1px 1.5px rgba(28, 25, 23, 0.11);
+  --shadow-bay: inset 0 1px 2px rgba(28, 25, 23, 0.04);
 
-  --ink-primary: #1A1715;
+  --ink-primary: var(--theme-ed-fg);
   --ink-secondary: #504B45;
   --ink-muted: #767069;
 
@@ -573,17 +634,49 @@ body.vscode-light, body.vscode-high-contrast-light {
   --bar-tip-glint: rgba(255, 255, 255, 0.90);
 }
 
+@supports (background: color-mix(in srgb, #000, #fff)) {
+  body.vscode-light, body.vscode-high-contrast-light {
+    /* Prevents white-on-white cards in Visual Studio Light & Light Modern while harmonizing with Solarized Light & Tokyo Night Light */
+    --bg-canvas: color-mix(in srgb, var(--theme-sb-bg) 96.5%, var(--theme-ed-fg));
+    --bg-surface: color-mix(in srgb, var(--theme-ed-bg) 68%, #FFFFFF);
+    --bg-surface-alt: color-mix(in srgb, var(--bg-canvas) 55%, var(--bg-surface));
+    --bg-well: color-mix(in srgb, var(--bg-canvas) 82%, var(--bg-surface));
+    --bg-hover: color-mix(in srgb, var(--theme-ed-fg) 5%, transparent);
+    --bg-chip: color-mix(in srgb, var(--theme-ed-fg) 5.5%, transparent);
+    --border-subtle: color-mix(in srgb, var(--theme-ed-fg) 10%, transparent);
+    --border-strong: color-mix(in srgb, var(--theme-ed-fg) 20%, transparent);
+    --dot-grid: color-mix(in srgb, var(--theme-ed-fg) 5%, transparent);
+    --ink-secondary: color-mix(in srgb, var(--theme-ed-fg) 74%, var(--bg-surface));
+    --ink-muted: color-mix(in srgb, var(--theme-ed-fg) 56%, var(--bg-surface));
+    --track-bg: color-mix(in srgb, var(--theme-ed-fg) 9.5%, transparent);
+    --track-notch: color-mix(in srgb, var(--theme-ed-fg) 17%, transparent);
+    --ring-track: color-mix(in srgb, var(--theme-ed-fg) 13%, transparent);
+    --ring-ticks: color-mix(in srgb, var(--theme-ed-fg) 22%, transparent);
+    --pace-tick: color-mix(in srgb, var(--theme-ed-fg) 72%, transparent);
+  }
+}
+
 body.vscode-high-contrast, body.vscode-high-contrast-light {
+  --bg-canvas: var(--vscode-editor-background);
+  --bg-surface: var(--vscode-editor-background);
+  --bg-surface-alt: var(--vscode-editor-background);
+  --bg-well: var(--vscode-editor-background);
   --dot-grid: transparent;
   --border-subtle: var(--vscode-contrastBorder, currentColor);
   --border-strong: var(--vscode-contrastBorder, currentColor);
   --shadow-card: none;
   --shadow-trough: none;
+  --shadow-bay: none;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-html, body {
+html {
+  background-color: var(--vscode-editor-background, #0D0D0C);
+}
+
+body {
+  min-height: 100vh;
   background-color: var(--bg-canvas);
   background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
   background-size: 22px 22px;
@@ -593,9 +686,6 @@ html, body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-body {
   padding: 20px 18px 26px;
   overflow-x: hidden;
 }
@@ -713,7 +803,7 @@ body {
   justify-content: center;
   gap: 5.5px;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 11px 0 9px;
   border-radius: var(--r-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -751,6 +841,21 @@ body {
   .sort-btn:hover {
     color: var(--ink-primary);
   }
+  .quota-card:hover {
+    border-color: var(--border-strong);
+  }
+  .ws-pill:hover,
+  .row-ws:hover {
+    border-color: var(--c-gemini);
+    color: var(--c-gemini);
+  }
+  .filter-clear-ico:hover {
+    color: var(--ink-primary);
+    background: var(--bg-hover);
+  }
+  .det-chip:hover {
+    border-color: var(--border-strong);
+  }
   .quota-footnote a:hover {
     color: var(--ink-primary);
     border-color: var(--ink-primary);
@@ -758,7 +863,9 @@ body {
 }
 
 .tool-btn:active,
-.mono-copy-btn:active {
+.mono-copy-btn:active,
+.row-ws:active,
+.ws-pill:active {
   transform: scale(0.96);
 }
 
@@ -767,9 +874,14 @@ body {
 .metric-action:focus-visible,
 .mono-copy-btn:focus-visible,
 .sort-btn:focus-visible,
+.ledger-row:focus-visible,
+.clear-filter-btn:focus-visible,
+.filter-clear-ico:focus-visible,
+.row-ws:focus-visible,
+.ws-pill:focus-visible,
 .ledger-filter:focus-visible {
   outline: 2px solid var(--c-gemini);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .refresh-svg {
@@ -810,6 +922,43 @@ body {
   color: var(--ink-muted);
 }
 
+.sec-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pace-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  cursor: help;
+  white-space: nowrap;
+}
+
+.pace-legend-pin {
+  position: relative;
+  display: inline-block;
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--pace-tick);
+  margin-top: 2px;
+}
+
+.pace-legend-pin::before {
+  content: "";
+  position: absolute;
+  top: -3.5px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 2.5px solid transparent;
+  border-right: 2.5px solid transparent;
+  border-top: 3px solid var(--pace-tick);
+}
+
 .prov-pill {
   font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
   font-size: 10.5px;
@@ -841,6 +990,7 @@ body {
   gap: 14px;
   min-width: 0;
   overflow: hidden;
+  transition: border-color 180ms ease;
 }
 
 /* Subtle backlit top specular hairline */
@@ -983,27 +1133,41 @@ body {
 
 .model-chips {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: -2px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4.5px;
+  margin-top: -3px;
+  min-height: 22px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
+.model-chips::-webkit-scrollbar { display: none; }
+
 .model-chip {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   color: var(--ink-secondary);
   background: var(--bg-chip);
   border: 1px solid var(--border-subtle);
-  padding: 1.5px 7.5px;
+  padding: 1.5px 6.5px;
   border-radius: var(--r-xs);
-  line-height: 1.4;
+  line-height: 1.45;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-/* Quota Window Rows — Dominant Weekly Anchor + Subordinate 5h Sprint */
+.model-chip.is-meta {
+  color: var(--ink-muted);
+  background: transparent;
+  border-style: dashed;
+}
+
+/* Quota Window Rows — Singular Weekly Chronograph Focal Anchor + Recessed 5h Tactical Sub-Bay */
 .window-list {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 13px;
   margin-top: auto;
   padding-top: 13px;
   border-top: 1px solid var(--border-subtle);
@@ -1012,11 +1176,20 @@ body {
 .window-item {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.window-item.sprint-bay {
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-bay);
+  padding: 9.5px 12px 11px;
   gap: 7px;
 }
 
 .window-item.is-locked {
-  opacity: 0.74;
+  opacity: 0.78;
 }
 
 .window-top {
@@ -1029,7 +1202,7 @@ body {
 .window-labels {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 2.5px;
   min-width: 0;
 }
 
@@ -1037,12 +1210,20 @@ body {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
-.window-item.is-secondary .window-name {
-  font-size: 12px;
-  font-weight: 500;
+.window-item.sprint-bay .window-name {
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--ink-secondary);
+}
+
+.sprint-ico {
+  opacity: 0.72;
+  flex-shrink: 0;
 }
 
 .window-reset-row {
@@ -1090,26 +1271,58 @@ body {
 }
 
 .window-pct.is-primary {
-  font-size: 25px;
-  letter-spacing: -0.036em;
-  min-width: 58px;
+  font-size: 28px;
+  letter-spacing: -0.038em;
+  min-width: 62px;
 }
 
 .window-pct.is-secondary {
-  font-size: 17px;
+  font-size: 15.5px;
   font-weight: 600;
-  letter-spacing: -0.022em;
-  min-width: 46px;
+  letter-spacing: -0.02em;
+  min-width: 44px;
 }
 
 .window-pct.is-zero { color: var(--c-crit); }
 
 .window-pct.is-paused {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0;
   color: var(--ink-muted);
+  background: var(--bg-chip);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  min-width: auto;
 }
+
+.ring-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  pointer-events: none;
+  user-select: none;
+}
+
+.ring-center.is-zero { color: var(--c-crit); opacity: 0.85; }
 
 .ring-svg {
   transform: rotate(-90deg);
@@ -1117,34 +1330,29 @@ body {
   overflow: visible;
 }
 
-.ring-svg.ring-lg { width: 34px; height: 34px; }
-.ring-svg.ring-sm { width: 26px; height: 26px; }
+.ring-svg.ring-lg { width: 44px; height: 44px; }
 
 .ring-ticks {
   fill: none;
   stroke: var(--ring-ticks);
-  stroke-width: 1;
-  stroke-dasharray: 1 3.6;
+  stroke-width: 1.25;
+  stroke-dasharray: 1.1 9.5814;
 }
 
 .ring-bg {
   fill: none;
   stroke: var(--ring-track);
-  stroke-width: 2.6;
-}
-
-.ring-bg.is-dashed {
-  stroke-dasharray: 2.4 2.4;
+  stroke-width: 3.1;
 }
 
 .ring-fg {
   fill: none;
-  stroke-width: 2.8;
+  stroke-width: 3.3;
   stroke-linecap: round;
   transition: stroke-dashoffset 320ms cubic-bezier(0.16, 1, 0.3, 1), stroke 200ms ease;
 }
 
-/* Precision Calibrated Trough Progress Bars */
+/* Precision Calibrated Trough Progress Bars (100% GPU-Composited transform fill) */
 .bar-track {
   position: relative;
   height: 6px;
@@ -1184,9 +1392,12 @@ body {
 .bar-fill {
   position: relative;
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: var(--r-pill);
-  transition: width 320ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms ease;
+  transform: translateX(calc(var(--fill, 0%) - 100%));
+  transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
 }
 
 .bar-fill::after {
@@ -1280,16 +1491,20 @@ body {
 }
 
 .ws-pill {
+  font-family: inherit;
   font-size: 11px;
   font-weight: 600;
   color: var(--c-gemini);
   background: var(--c-gemini-well);
+  border: 1px solid transparent;
   padding: 1.5px 8px;
   border-radius: var(--r-xs);
   max-width: 185px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
 .ctx-pill {
@@ -1425,18 +1640,43 @@ body {
   text-overflow: ellipsis;
 }
 
-/* Precision 104x32 SVG Waveform Sparkline */
+/* Precision 112x36 Interactive Smooth Spline SVG Sparkline with Quantitative Scale */
 .spark-svg {
-  width: 104px;
-  height: 32px;
+  width: 112px;
+  height: 36px;
   flex-shrink: 0;
   overflow: visible;
+  cursor: crosshair;
+}
+
+.spark-svg.is-idle { cursor: default; }
+
+.spark-crosshair {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  pointer-events: none;
+}
+
+.spark-hover-dot {
+  fill: var(--ink-primary);
+  stroke: var(--bg-surface);
+  stroke-width: 1.4;
+  pointer-events: none;
 }
 
 .spark-guide {
   stroke: var(--border-subtle);
   stroke-width: 1;
   stroke-dasharray: 2 3;
+}
+
+.spark-scale {
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 8.5px;
+  fill: var(--ink-muted);
+  opacity: 0.72;
+  text-anchor: end;
 }
 
 .spark-area {
@@ -1446,7 +1686,7 @@ body {
 .spark-line {
   fill: none;
   stroke: var(--c-gemini);
-  stroke-width: 1.8;
+  stroke-width: 1.85;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -1455,19 +1695,31 @@ body {
   fill: var(--c-gemini);
 }
 
+.spark-halo {
+  fill: none;
+  stroke: var(--c-gemini);
+  stroke-width: 1.2;
+  opacity: 0.55;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulseDot 1.6s ease-in-out infinite;
+}
+
 .spark-svg.is-idle .spark-line {
   stroke: var(--border-strong);
   stroke-dasharray: 2 2;
 }
 
 .spark-svg.is-idle .spark-area,
-.spark-svg.is-idle .spark-dot {
+.spark-svg.is-idle .spark-dot,
+.spark-svg.is-idle .spark-halo,
+.spark-svg.is-idle .spark-scale {
   opacity: 0;
 }
 
 .spark-svg.is-measured-idle .spark-line {
   stroke: var(--ink-secondary);
-  opacity: 0.72;
+  opacity: 0.74;
 }
 
 .spark-svg.is-measured-idle .spark-area {
@@ -1476,7 +1728,12 @@ body {
 
 .spark-svg.is-measured-idle .spark-dot {
   fill: var(--ink-secondary);
-  opacity: 0.85;
+  opacity: 0.88;
+}
+
+.spark-svg.is-measured-idle .spark-halo {
+  opacity: 0;
+  animation: none;
 }
 
 .speed-badge {
@@ -1535,7 +1792,8 @@ body {
 .mix-seg {
   height: 100%;
   border-radius: var(--r-pill);
-  transition: width 300ms cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+  transition: opacity 150ms ease, width 300ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .mix-seg.seg-cache { background: var(--c-cache-seg); }
@@ -1564,6 +1822,11 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 1px 3px;
+  margin: -1px -3px;
+  transition: opacity 150ms ease, color 150ms ease;
 }
 
 .mix-item em {
@@ -1571,6 +1834,18 @@ body {
   color: var(--ink-secondary);
   font-weight: 600;
 }
+
+.telemetry-panel[data-focus="cache"] .mix-seg:not(.seg-cache),
+.telemetry-panel[data-focus="fresh"] .mix-seg:not(.seg-fresh),
+.telemetry-panel[data-focus="out"]   .mix-seg:not(.seg-out) { opacity: 0.25; }
+
+.telemetry-panel[data-focus="cache"] .mix-item:not([data-seg="cache"]),
+.telemetry-panel[data-focus="fresh"] .mix-item:not([data-seg="fresh"]),
+.telemetry-panel[data-focus="out"]   .mix-item:not([data-seg="out"]) { opacity: 0.42; }
+
+.telemetry-panel[data-focus="cache"] #subCellCache,
+.telemetry-panel[data-focus="fresh"] #subCellInput,
+.telemetry-panel[data-focus="out"]   #subCellOutput { background: var(--bg-hover); }
 
 .telemetry-breakdown {
   display: grid;
@@ -1580,11 +1855,33 @@ body {
 }
 
 .sub-cell {
-  padding: 12px 18px;
+  position: relative;
+  padding: 12px 18px 13px;
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
+  transition: background-color 140ms ease;
+}
+
+.sub-meter {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--track-bg);
+  overflow: hidden;
+  opacity: 0.85;
+}
+
+.sub-meter-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: translateX(calc(var(--fill, 0%) - 100%));
+  transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .sub-cell + .sub-cell {
@@ -1639,18 +1936,58 @@ body {
 
 .ledger-filter {
   height: 28px;
-  width: 196px;
-  padding: 0 9px 0 27px;
+  width: 204px;
+  padding: 0 28px 0 27px;
   border-radius: var(--r-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--ink-primary);
   font-family: inherit;
   font-size: 11.5px;
-  transition: border-color 140ms ease, width 180ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
+.ledger-filter::-webkit-search-cancel-button { display: none; }
 .ledger-filter::placeholder { color: var(--ink-muted); }
+
+.filter-kbd {
+  position: absolute;
+  right: 7px;
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--bg-chip);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 17px;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.filter-clear-ico {
+  position: absolute;
+  right: 5px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-muted);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.ledger-filter-wrap.has-value .filter-clear-ico { display: inline-flex; }
+
+.ledger-filter:focus + .filter-kbd,
+.ledger-filter-wrap.has-value .filter-kbd {
+  opacity: 0;
+}
 
 .ledger-panel {
   background: var(--bg-surface);
@@ -1680,8 +2017,9 @@ body {
 }
 
 .ledger-body {
-  max-height: 268px;
+  max-height: 280px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ledger-body::-webkit-scrollbar { width: 5px; }
@@ -1743,17 +2081,29 @@ body {
   color: var(--ink-primary);
 }
 
+.ledger-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+.ledger-entry.is-expanded .ledger-drawer {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.ledger-drawer-inner {
+  overflow: hidden;
+}
+
 .ledger-detail {
-  display: none;
+  display: grid;
   padding: 10px 18px 12px 36px;
   background: var(--bg-well);
   border-top: 1px dashed var(--border-subtle);
   gap: 7px;
   grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
-}
-
-.ledger-entry.is-expanded .ledger-detail {
-  display: grid;
 }
 
 .det-chip {
@@ -1765,6 +2115,7 @@ body {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   min-width: 0;
+  transition: border-color 140ms ease;
 }
 
 .det-k {
@@ -1824,6 +2175,7 @@ body {
 }
 
 .row-ws {
+  font-family: inherit;
   font-size: 10.5px;
   font-weight: 500;
   color: var(--ink-secondary);
@@ -1835,6 +2187,15 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 130ms ease, color 130ms ease, background-color 130ms ease, transform 120ms ease;
+}
+
+.row-ws.is-filtered,
+.ws-pill.is-filtered {
+  border-color: var(--c-gemini);
+  background: var(--c-gemini-well);
+  color: var(--c-gemini);
 }
 
 .ledger-time {
@@ -1892,12 +2253,32 @@ body {
   opacity: 0.85;
 }
 
-.ledger-empty {
+.ledger-empty,
+.ledger-nomatch {
   padding: 18px 16px;
   text-align: center;
   font-size: 12px;
   color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
 }
+
+.clear-filter-btn {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  background: var(--bg-chip);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xs);
+  padding: 3px 9px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.clear-filter-btn:active { transform: scale(0.96); }
 
 /* Footer */
 .footer {
@@ -1926,10 +2307,30 @@ body {
 }
 
 .footer-keys {
-  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
   color: var(--ink-muted);
-  opacity: 0.82;
+}
+
+.key-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+}
+
+.keycap {
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 0 var(--border-strong);
+  border-radius: 4px;
+  padding: 0 4.5px;
+  line-height: 15px;
 }
 
 .footer-sync {
@@ -1953,6 +2354,7 @@ body {
 @container cockpit (max-width: 430px) {
   .topbar { flex-direction: column; align-items: stretch; gap: 10px; }
   .toolbar { justify-content: flex-end; }
+  .pace-legend { display: none; }
   .quota-card { padding: 15px; }
   .window-pct.is-primary { font-size: 22px; min-width: 50px; }
   .metric-cell, .sub-cell, .mix-strip { padding-left: 14px; padding-right: 14px; }
@@ -1984,8 +2386,8 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .enter-s1, .enter-s2, .enter-s3 { animation: none; }
-  .live-dot, .speed-badge.is-streaming .speed-dot { animation: none; }
-  .tool-btn, .bar-fill, .ring-fg, .mix-seg, .ledger-row, .row-chev, .metric-action, .refresh-svg, .mono-copy-btn { transition: none; }
+  .live-dot, .speed-badge.is-streaming .speed-dot, .spark-halo { animation: none; }
+  .tool-btn, .bar-fill, .ring-fg, .mix-seg, .ledger-row, .ledger-drawer, .row-chev, .metric-action, .refresh-svg, .mono-copy-btn { transition: none; }
 }
 </style>
 </head>
@@ -2029,7 +2431,10 @@ body {
         <h2 class="sec-title">${escapeHtml(t.quotaSecTitle)}</h2>
         <span class="sec-meta">${escapeHtml(t.quotaSecSub)}</span>
       </div>
-      <span class="prov-pill" id="dataSourcePill">${escapeHtml(sourceBadge)}</span>
+      <div class="sec-right">
+        <span class="pace-legend" title="${escapeHtml(t.paceTip)}"><span class="pace-legend-pin" aria-hidden="true"></span>${escapeHtml(t.paceLegend)}</span>
+        <span class="prov-pill" id="dataSourcePill">${escapeHtml(sourceBadge)}</span>
+      </div>
     </div>
 
     <div class="quota-grid">
@@ -2073,37 +2478,39 @@ body {
               </div>
               <div class="window-gauge">
                 <span class="window-pct is-primary${!gUnavail && gW <= 0 ? ' is-zero' : (gUnavail ? ' is-paused' : '')}" id="gWeekVal">${gUnavail ? '--' : (data.gemini.weeklyPercent !== null ? data.gemini.weeklyPercent + '%' : '--')}</span>
-                <svg class="ring-svg ring-lg" viewBox="0 0 34 34" aria-hidden="true">
-                  <circle class="ring-ticks" cx="17" cy="17" r="15.8"/>
-                  <circle class="ring-bg" cx="17" cy="17" r="13"/>
-                  <circle class="ring-fg" id="gWeekRing" cx="17" cy="17" r="13" stroke="${gWColor}" stroke-dasharray="${WEEK_RING_CIRC}" stroke-dashoffset="${ringOffset(gUnavail ? 0 : gW, WEEK_RING_CIRC)}"/>
-                </svg>
+                <span class="ring-wrap" aria-hidden="true">
+                  <svg class="ring-svg ring-lg" viewBox="0 0 44 44">
+                    <circle class="ring-ticks" cx="22" cy="22" r="20.4"/>
+                    <circle class="ring-bg" cx="22" cy="22" r="16.5"/>
+                    <circle class="ring-fg" id="gWeekRing" cx="22" cy="22" r="16.5" stroke="${gWColor}" stroke-dasharray="${WEEK_RING_CIRC}" stroke-dashoffset="${ringOffset(gUnavail ? 0 : gW, WEEK_RING_CIRC)}"/>
+                  </svg>
+                  <span class="ring-center${!gUnavail && gW <= 0 ? ' is-zero' : ''}" id="gWeekDialLbl">${gUnavail ? '—' : (gW <= 0 ? '0' : '7D')}</span>
+                </span>
               </div>
             </div>
             <div class="bar-track">
               <span class="bar-notches" aria-hidden="true"></span>
-              <span class="bar-clip"><span class="bar-fill ${gWFillCls}" id="gWeekBar" style="width:${gUnavail ? 0 : gW}%;"></span></span>
+              <span class="bar-clip"><span class="bar-fill ${gWFillCls}" id="gWeekBar" style="--fill:${gUnavail ? 0 : gW}%;"></span></span>
               <span class="pace-tick" id="gPaceTick" title="${escapeHtml(t.paceTip)}" style="${!gUnavail && gPace !== null && gPace > 1 && gPace < 99 ? `left:${gPace}%;` : 'display:none;'}"></span>
             </div>
           </div>
 
-          <div class="window-item is-secondary${g5Locked ? ' is-locked' : ''}" id="g5hItem">
+          <div class="window-item sprint-bay${g5Locked ? ' is-locked' : ''}" id="g5hItem">
             <div class="window-top">
               <div class="window-labels">
-                <span class="window-name">${escapeHtml(t.fiveLabel)}</span>
+                <span class="window-name">
+                  <svg class="sprint-ico" id="g5hIco" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${g5Locked ? '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>' : '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>'}</svg>
+                  <span>${escapeHtml(t.fiveLabel)}</span>
+                </span>
                 <span class="window-reset${!g5Locked && g5 >= 100 ? ' is-full' : (g5Locked ? ' is-locked-txt' : '')}" id="g5hReset">${escapeHtml(t.fiveResetG)}</span>
               </div>
               <div class="window-gauge">
                 <span class="window-pct is-secondary${g5Locked ? ' is-paused' : ''}" id="g5hVal">${gUnavail ? '--' : (g5Locked ? escapeHtml(t.pausedLbl) : (data.gemini.fiveHourPercent !== null ? data.gemini.fiveHourPercent + '%' : '--'))}</span>
-                <svg class="ring-svg ring-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle class="ring-bg${g5Locked ? ' is-dashed' : ''}" id="g5hRingBg" cx="12" cy="12" r="9.5"/>
-                  <circle class="ring-fg" id="g5hRing" cx="12" cy="12" r="9.5" stroke="${g5Color}" stroke-dasharray="${FIVE_RING_CIRC}" stroke-dashoffset="${ringOffset(g5Locked ? 0 : g5, FIVE_RING_CIRC)}"/>
-                </svg>
               </div>
             </div>
             <div class="bar-track is-secondary-bar${g5Locked ? ' is-locked-bar' : ''}" id="g5hTrack">
               <span class="bar-notches" aria-hidden="true"></span>
-              <span class="bar-clip"><span class="bar-fill ${g5FillCls}" id="g5hBar" style="width:${g5Locked ? 0 : g5}%;"></span></span>
+              <span class="bar-clip"><span class="bar-fill ${g5FillCls}" id="g5hBar" style="--fill:${g5Locked ? 0 : g5}%;"></span></span>
               <span class="pace-tick" id="g5hPaceTick" title="${escapeHtml(t.paceTip)}" style="${!g5Locked && g5Pace !== null && g5Pace > 1 && g5Pace < 99 ? `left:${g5Pace}%;` : 'display:none;'}"></span>
             </div>
           </div>
@@ -2143,37 +2550,39 @@ body {
               </div>
               <div class="window-gauge">
                 <span class="window-pct is-primary${!cUnavail && cW <= 0 ? ' is-zero' : (cUnavail ? ' is-paused' : '')}" id="cWeekVal">${cUnavail ? '--' : (data.claude.weeklyPercent !== null ? data.claude.weeklyPercent + '%' : '--')}</span>
-                <svg class="ring-svg ring-lg" viewBox="0 0 34 34" aria-hidden="true">
-                  <circle class="ring-ticks" cx="17" cy="17" r="15.8"/>
-                  <circle class="ring-bg" cx="17" cy="17" r="13"/>
-                  <circle class="ring-fg" id="cWeekRing" cx="17" cy="17" r="13" stroke="${cWColor}" stroke-dasharray="${WEEK_RING_CIRC}" stroke-dashoffset="${ringOffset(cUnavail ? 0 : cW, WEEK_RING_CIRC)}"/>
-                </svg>
+                <span class="ring-wrap" aria-hidden="true">
+                  <svg class="ring-svg ring-lg" viewBox="0 0 44 44">
+                    <circle class="ring-ticks" cx="22" cy="22" r="20.4"/>
+                    <circle class="ring-bg" cx="22" cy="22" r="16.5"/>
+                    <circle class="ring-fg" id="cWeekRing" cx="22" cy="22" r="16.5" stroke="${cWColor}" stroke-dasharray="${WEEK_RING_CIRC}" stroke-dashoffset="${ringOffset(cUnavail ? 0 : cW, WEEK_RING_CIRC)}"/>
+                  </svg>
+                  <span class="ring-center${!cUnavail && cW <= 0 ? ' is-zero' : ''}" id="cWeekDialLbl">${cUnavail ? '—' : (cW <= 0 ? '0' : '7D')}</span>
+                </span>
               </div>
             </div>
             <div class="bar-track">
               <span class="bar-notches" aria-hidden="true"></span>
-              <span class="bar-clip"><span class="bar-fill ${cWFillCls}" id="cWeekBar" style="width:${cUnavail ? 0 : cW}%;"></span></span>
+              <span class="bar-clip"><span class="bar-fill ${cWFillCls}" id="cWeekBar" style="--fill:${cUnavail ? 0 : cW}%;"></span></span>
               <span class="pace-tick" id="cPaceTick" title="${escapeHtml(t.paceTip)}" style="${!cUnavail && cPace !== null && cPace > 1 && cPace < 99 ? `left:${cPace}%;` : 'display:none;'}"></span>
             </div>
           </div>
 
-          <div class="window-item is-secondary${c5Locked ? ' is-locked' : ''}" id="c5hItem">
+          <div class="window-item sprint-bay${c5Locked ? ' is-locked' : ''}" id="c5hItem">
             <div class="window-top">
               <div class="window-labels">
-                <span class="window-name">${escapeHtml(t.fiveLabel)}</span>
+                <span class="window-name">
+                  <svg class="sprint-ico" id="c5hIco" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${c5Locked ? '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>' : '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>'}</svg>
+                  <span>${escapeHtml(t.fiveLabel)}</span>
+                </span>
                 <span class="window-reset${!c5Locked && c5 >= 100 ? ' is-full' : (c5Locked ? ' is-locked-txt' : '')}" id="c5hReset">${escapeHtml(t.fiveResetC)}</span>
               </div>
               <div class="window-gauge">
                 <span class="window-pct is-secondary${c5Locked ? ' is-paused' : ''}" id="c5hVal">${cUnavail ? '--' : (c5Locked ? escapeHtml(t.pausedLbl) : (data.claude.fiveHourPercent !== null ? data.claude.fiveHourPercent + '%' : '--'))}</span>
-                <svg class="ring-svg ring-sm" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle class="ring-bg${c5Locked ? ' is-dashed' : ''}" id="c5hRingBg" cx="12" cy="12" r="9.5"/>
-                  <circle class="ring-fg" id="c5hRing" cx="12" cy="12" r="9.5" stroke="${c5Color}" stroke-dasharray="${FIVE_RING_CIRC}" stroke-dashoffset="${ringOffset(c5Locked ? 0 : c5, FIVE_RING_CIRC)}"/>
-                </svg>
               </div>
             </div>
             <div class="bar-track is-secondary-bar${c5Locked ? ' is-locked-bar' : ''}" id="c5hTrack">
               <span class="bar-notches" aria-hidden="true"></span>
-              <span class="bar-clip"><span class="bar-fill ${c5FillCls}" id="c5hBar" style="width:${c5Locked ? 0 : c5}%;"></span></span>
+              <span class="bar-clip"><span class="bar-fill ${c5FillCls}" id="c5hBar" style="--fill:${c5Locked ? 0 : c5}%;"></span></span>
               <span class="pace-tick" id="c5hPaceTick" title="${escapeHtml(t.paceTip)}" style="${!c5Locked && c5Pace !== null && c5Pace > 1 && c5Pace < 99 ? `left:${c5Pace}%;` : 'display:none;'}"></span>
             </div>
           </div>
@@ -2195,12 +2604,12 @@ body {
       </div>
     </div>
 
-    <div class="telemetry-panel">
+    <div class="telemetry-panel" id="telemetryPanel">
       <div class="telemetry-head">
         <div class="session-tag">
           <span class="row-dot is-active"></span>
           <span>${escapeHtml(t.activePillLbl)}</span>
-          <span class="ws-pill" id="activeWsPill" style="${tokens.activeWorkspace ? '' : 'display:none;'}">${escapeHtml(tokens.activeWorkspace)}</span>
+          <button type="button" class="ws-pill" id="activeWsPill" data-ws="${escapeHtml(tokens.activeWorkspace || '')}" onclick="filterByWorkspace(this.dataset.ws)" title="${escapeHtml(t.wsFilterTip)}" style="${tokens.activeWorkspace ? '' : 'display:none;'}">${escapeHtml(tokens.activeWorkspace)}</button>
           <button type="button" class="mono-copy-btn session-id-pill" id="activeSessionBtn" data-cid="${escapeHtml(tokens.activeConvId)}" onclick="copyCid(this.getAttribute('data-cid'), this)" title="${escapeHtml(t.copyTip)} (${escapeHtml(tokens.activeConvId)})">
             <span class="mono-id" id="activeSessionPill">${escapeHtml(tokens.activeConvShort)}</span>
             <svg class="copy-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -2232,7 +2641,7 @@ body {
               <span id="heroSpeedVal" class="metric-value" style="color:${speed.isStreaming ? 'var(--c-gemini)' : 'var(--ink-primary)'};">${speed.isStreaming ? speed.currentTps : 0} <span class="metric-unit">t/s</span></span>
               <span id="heroSpeedBadge" class="speed-badge${speed.isStreaming ? ' is-streaming' : ''}"><span class="speed-dot"></span><span id="heroSpeedBadgeTxt">${escapeHtml(speed.isStreaming ? t.streamText : t.idleText)}</span></span>
             </div>
-            <svg id="speedSparkSvg" class="spark-svg${speed.isStreaming ? '' : (hasMeasuredIdleSpark ? ' is-measured-idle' : ' is-idle')}" viewBox="0 0 104 32" aria-hidden="true">
+            <svg id="speedSparkSvg" class="spark-svg${speed.isStreaming ? '' : (hasMeasuredIdleSpark ? ' is-measured-idle' : ' is-idle')}" viewBox="0 0 112 36" onmousemove="scrubSpark(event)" onmouseleave="unscrubSpark()" aria-hidden="true">
               <defs>
                 <linearGradient id="sparkGradActive" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stop-color="var(--c-gemini)" stop-opacity="0.30"/>
@@ -2243,11 +2652,16 @@ body {
                   <stop offset="100%" stop-color="var(--ink-secondary)" stop-opacity="0"/>
                 </linearGradient>
               </defs>
-              <line class="spark-guide" x1="0" y1="16" x2="104" y2="16"/>
-              <line class="spark-guide" x1="0" y1="30" x2="104" y2="30"/>
-              <polygon id="speedSparkArea" class="spark-area" points="${spark.area}"/>
-              <polyline id="speedSparkLine" class="spark-line" points="${spark.line}"/>
+              <line class="spark-guide" x1="0" y1="13" x2="112" y2="13"/>
+              <line class="spark-guide" x1="0" y1="23" x2="112" y2="23"/>
+              <line class="spark-guide" x1="0" y1="33" x2="112" y2="33"/>
+              <text id="speedSparkPeak" class="spark-scale" x="112" y="8.5">${escapeHtml(spark.peakLabel)}</text>
+              <path id="speedSparkArea" class="spark-area" d="${spark.area}"/>
+              <path id="speedSparkLine" class="spark-line" d="${spark.line}"/>
+              <line id="sparkCrosshair" class="spark-crosshair" x1="0" y1="12" x2="0" y2="34" opacity="0"/>
+              <circle id="speedSparkHalo" class="spark-halo" cx="${spark.lastX}" cy="${spark.lastY}" r="5"/>
               <circle id="speedSparkDot" class="spark-dot" cx="${spark.lastX}" cy="${spark.lastY}" r="2.4"/>
+              <circle id="sparkHoverDot" class="spark-hover-dot" cx="${spark.lastX}" cy="${spark.lastY}" r="3" opacity="0"/>
             </svg>
           </div>
           <span class="metric-sub" id="heroSpeedSub">${escapeHtml(t.heroSpdSub)}</span>
@@ -2262,37 +2676,39 @@ body {
         </button>
       </div>
 
-      <div class="mix-strip" aria-hidden="true">
+      <div class="mix-strip" onmouseleave="focusMixSeg('')">
         <div class="mix-bar">
-          <span class="mix-seg seg-cache" id="mixSegCache" style="width:${mix.cachePct}%;"></span>
-          <span class="mix-seg seg-fresh" id="mixSegFresh" style="width:${mix.freshPct}%;"></span>
-          <span class="mix-seg seg-out"   id="mixSegOut"   style="width:${mix.outPct}%;"></span>
+          <span class="mix-seg seg-cache" id="mixSegCache" data-seg="cache" onmouseenter="focusMixSeg('cache')" style="width:${mix.cachePct}%;"></span>
+          <span class="mix-seg seg-fresh" id="mixSegFresh" data-seg="fresh" onmouseenter="focusMixSeg('fresh')" style="width:${mix.freshPct}%;"></span>
+          <span class="mix-seg seg-out"   id="mixSegOut"   data-seg="out"   onmouseenter="focusMixSeg('out')"   style="width:${mix.outPct}%;"></span>
         </div>
         <div class="mix-legend">
           <div class="mix-items">
-            <span class="mix-item"><span class="swatch" style="background:var(--c-cache-seg);"></span>${escapeHtml(t.mixCacheLbl)} <em id="mixPctCache">${escapeHtml(mix.rawCache)}</em></span>
-            <span class="mix-item"><span class="swatch" style="background:var(--c-gemini);"></span>${escapeHtml(t.mixFreshLbl)} <em id="mixPctFresh">${escapeHtml(mix.rawFresh)}</em></span>
-            <span class="mix-item"><span class="swatch" style="background:var(--c-ok);"></span>${escapeHtml(t.mixOutLbl)} <em id="mixPctOut">${escapeHtml(mix.rawOut)}</em></span>
+            <span class="mix-item" data-seg="cache" onmouseenter="focusMixSeg('cache')"><span class="swatch" style="background:var(--c-cache-seg);"></span>${escapeHtml(t.mixCacheLbl)} <em id="mixPctCache">${escapeHtml(mix.rawCache)}</em></span>
+            <span class="mix-item" data-seg="fresh" onmouseenter="focusMixSeg('fresh')"><span class="swatch" style="background:var(--c-gemini);"></span>${escapeHtml(t.mixFreshLbl)} <em id="mixPctFresh">${escapeHtml(mix.rawFresh)}</em></span>
+            <span class="mix-item" data-seg="out"   onmouseenter="focusMixSeg('out')"><span class="swatch" style="background:var(--c-ok);"></span>${escapeHtml(t.mixOutLbl)} <em id="mixPctOut">${escapeHtml(mix.rawOut)}</em></span>
           </div>
           <span id="mixRatioLabel">${escapeHtml(tokens.activeCachedPercent)} KV-Cache</span>
         </div>
       </div>
 
       <div class="telemetry-breakdown">
-        <button type="button" class="sub-cell metric-action" onclick="togglePrecision()" title="${escapeHtml(t.inTip)}">
+        <button type="button" class="sub-cell metric-action" id="subCellInput" onclick="togglePrecision()" title="${escapeHtml(t.inTip)}">
           <span class="sub-label"><span class="swatch" style="background:var(--c-gemini);"></span>${escapeHtml(t.inTitle)}</span>
           <span id="liveInputVal" class="sub-value token-val" data-compact="${escapeHtml(tokens.activeInputFormatted)}" data-exact="${escapeHtml(tokens.activeInputExact)}">${escapeHtml(tokens.activeInputFormatted)}</span>
           <span class="sub-hint" id="liveInSubHint">${escapeHtml(t.inSubHint)}</span>
         </button>
-        <button type="button" class="sub-cell metric-action" onclick="togglePrecision()" title="${escapeHtml(t.cacheTip)}">
+        <button type="button" class="sub-cell metric-action" id="subCellCache" onclick="togglePrecision()" title="${escapeHtml(t.cacheTip)}">
           <span class="sub-label"><span class="swatch" style="background:var(--c-cache-seg);"></span>${escapeHtml(t.cacheTitle)}</span>
           <span id="liveCacheVal" class="sub-value token-val" data-compact="${escapeHtml(tokens.activeCachedFormatted)}" data-exact="${escapeHtml(tokens.activeCachedExact)}">${escapeHtml(tokens.activeCachedFormatted)}</span>
           <span class="sub-hint" id="liveCacheHint">${escapeHtml(t.cacheHint)}</span>
+          <span class="sub-meter" aria-hidden="true"><span class="sub-meter-fill" id="cacheHitMeter" style="--fill:${cacheHitMeterPct}%;background:var(--c-cache-seg);"></span></span>
         </button>
-        <button type="button" class="sub-cell metric-action" onclick="togglePrecision()" title="${escapeHtml(t.outTip)}">
+        <button type="button" class="sub-cell metric-action" id="subCellOutput" onclick="togglePrecision()" title="${escapeHtml(t.outTip)}">
           <span class="sub-label"><span class="swatch" style="background:var(--c-ok);"></span>${escapeHtml(t.outTitle)}</span>
           <span id="liveOutputVal" class="sub-value token-val" data-compact="${escapeHtml(tokens.activeOutputFormatted)}" data-exact="${escapeHtml(tokens.activeOutputExact)}">${escapeHtml(tokens.activeOutputFormatted)}</span>
           <span class="sub-hint" id="liveOutSubHint">${escapeHtml(t.outSubHint)}</span>
+          <span class="sub-meter" aria-hidden="true"><span class="sub-meter-fill" id="thoughtMeter" style="--fill:${thoughtMeterPct}%;background:var(--c-ok);"></span></span>
         </button>
         <div class="sub-cell">
           <span class="sub-label"><span class="swatch" style="background:var(--c-claude);"></span>${escapeHtml(t.reqTitle)}</span>
@@ -2309,9 +2725,13 @@ body {
         <h2 class="sec-title">${escapeHtml(t.historyTitle)}</h2>
         <span class="sec-meta" id="ledgerCountMeta">${escapeHtml(t.historyCount)}</span>
       </div>
-      <div class="ledger-filter-wrap">
+      <div class="ledger-filter-wrap" id="ledgerFilterWrap">
         <svg class="ledger-filter-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="search" id="ledgerFilterInput" class="ledger-filter" placeholder="${escapeHtml(t.filterPh)}" oninput="applyLedgerFilter()" aria-label="${escapeHtml(t.filterPh)}"/>
+        <kbd class="filter-kbd" aria-hidden="true">/</kbd>
+        <button type="button" class="filter-clear-ico" id="filterClearBtn" onclick="clearLedgerFilter()" aria-label="${escapeHtml(t.clearFilterTxt)}" title="${escapeHtml(t.clearFilterTxt)}">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
     </div>
 
@@ -2326,6 +2746,7 @@ body {
       </div>
       <div class="ledger-body" id="sessionLedgerBody">
         ${realHistoryHtml || emptyLedgerHtml}
+        ${noMatchHtml}
       </div>
     </div>
   </section>
@@ -2336,7 +2757,11 @@ body {
       <span>${escapeHtml(t.footerSafe)}</span>
     </span>
     <span class="footer-right">
-      <span class="footer-keys">${escapeHtml(t.footerKeys)}</span>
+      <span class="footer-keys">
+        <span class="key-hint"><kbd class="keycap">R</kbd>${escapeHtml(t.footerKeyR)}</span>
+        <span class="key-hint"><kbd class="keycap">/</kbd>${escapeHtml(t.footerKeyF)}</span>
+        <span class="key-hint"><kbd class="keycap">E</kbd>${escapeHtml(t.footerKeyE)}</span>
+      </span>
       <span id="liveSyncFooter" class="footer-sync">${escapeHtml(t.footerSync)}: ${escapeHtml(data.lastSyncTime)}</span>
     </span>
   </footer>
@@ -2347,14 +2772,19 @@ body {
 const vscode = acquireVsCodeApi();
 const isZh = "${isZh}" === "true";
 const WEEK_CIRC = ${WEEK_RING_CIRC};
-const FIVE_CIRC = ${FIVE_RING_CIRC};
 const COPY_SVG = '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>';
 const CHECK_SVG = '<polyline points="20 6 9 17 4 12"/>';
 const CHEV_SVG = '<polyline points="9 18 15 12 9 6"/>';
+const BOLT_SVG = '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>';
+const LOCK_SVG = '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';
 let isExact = false;
 let lastLedgerSig = '';
 let ledgerSortKey = 'mtime';
 let ledgerSortDir = -1;
+let totalLedgerCount = ${tokens.globalConvsCount || 0};
+let sparkRawValues = ${JSON.stringify(Array.isArray(sparkSource) ? sparkSource.map(v => Number(v) || 0) : [])};
+let sparkCoordsCache = [];
+let sparkDefaultPeak = ${JSON.stringify(spark.peakLabel || '')};
 const expandedCids = new Set();
 try {
   isExact = localStorage.getItem('ag_cockpit_exact_mode') === 'true';
@@ -2362,6 +2792,14 @@ try {
 
 function esc(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function compactChip(name, brandPrefix, idx) {
+  let s = String(name || '').replace(/\\s*\\(Thinking\\)\\s*/i, '').trim();
+  if (idx > 0 && brandPrefix) {
+    s = s.replace(new RegExp('^' + brandPrefix + '\\\\s+', 'i'), '');
+  }
+  return s;
 }
 
 function copyCid(cid, btnEl) {
@@ -2395,9 +2833,19 @@ function toggleLedgerRow(rowEl, evt) {
   if (!entry) return;
   const cid = entry.getAttribute('data-cid') || '';
   const nowExp = entry.classList.toggle('is-expanded');
+  if (rowEl && rowEl.setAttribute) rowEl.setAttribute('aria-expanded', nowExp ? 'true' : 'false');
   if (cid) {
     if (nowExp) expandedCids.add(cid);
     else expandedCids.delete(cid);
+  }
+}
+
+function onLedgerRowKey(rowEl, evt) {
+  if (!evt) return;
+  if (evt.key === 'Enter' || evt.key === ' ') {
+    if (evt.target && evt.target.closest && evt.target.closest('button')) return;
+    evt.preventDefault();
+    toggleLedgerRow(rowEl, evt);
   }
 }
 
@@ -2406,6 +2854,7 @@ function applyLedgerSortDom() {
   if (!bodyEl) return;
   const entries = Array.from(bodyEl.querySelectorAll('.ledger-entry'));
   if (entries.length <= 1) return;
+  const noMatch = document.getElementById('ledgerNoMatch');
   const attr = 'data-' + ledgerSortKey;
   entries.sort((a, b) => {
     const va = Number(a.getAttribute(attr)) || 0;
@@ -2413,6 +2862,7 @@ function applyLedgerSortDom() {
     return (va - vb) * ledgerSortDir;
   });
   entries.forEach(el => bodyEl.appendChild(el));
+  if (noMatch) bodyEl.appendChild(noMatch);
 }
 
 function sortLedger(key, btnEl) {
@@ -2433,11 +2883,85 @@ function sortLedger(key, btnEl) {
 
 function applyLedgerFilter() {
   const inp = document.getElementById('ledgerFilterInput');
+  const wrap = document.getElementById('ledgerFilterWrap');
   const q = inp ? String(inp.value || '').trim().toLowerCase() : '';
-  document.querySelectorAll('#sessionLedgerBody .ledger-entry').forEach(entry => {
+  if (wrap) wrap.classList.toggle('has-value', Boolean(q));
+  const entries = document.querySelectorAll('#sessionLedgerBody .ledger-entry');
+  let shown = 0;
+  entries.forEach(entry => {
     const key = String(entry.getAttribute('data-search') || '');
-    entry.classList.toggle('is-hidden', Boolean(q && !key.includes(q)));
+    const hide = Boolean(q && !key.includes(q));
+    entry.classList.toggle('is-hidden', hide);
+    if (!hide) shown++;
   });
+  const noMatch = document.getElementById('ledgerNoMatch');
+  if (noMatch) {
+    noMatch.style.display = (q && entries.length > 0 && shown === 0) ? '' : 'none';
+  }
+  const countMeta = document.getElementById('ledgerCountMeta');
+  if (countMeta) {
+    if (q) {
+      countMeta.innerText = isZh ? ('匹配 ' + shown + ' / ' + totalLedgerCount + ' 个会话') : ('Showing ' + shown + ' / ' + totalLedgerCount + ' sessions');
+    } else {
+      countMeta.innerText = isZh ? (totalLedgerCount + ' 个会话 · 点击展开明细') : (totalLedgerCount + ' sessions · Click row to inspect');
+    }
+  }
+  document.querySelectorAll('.row-ws, .ws-pill').forEach(el => {
+    const wsVal = String(el.getAttribute('data-ws') || '').toLowerCase();
+    el.classList.toggle('is-filtered', Boolean(q && wsVal && wsVal === q));
+  });
+}
+
+function clearLedgerFilter() {
+  const inp = document.getElementById('ledgerFilterInput');
+  if (inp) {
+    inp.value = '';
+    applyLedgerFilter();
+    inp.focus();
+  }
+}
+
+function filterByWorkspace(ws) {
+  const inp = document.getElementById('ledgerFilterInput');
+  if (!inp || !ws) return;
+  const cur = String(inp.value || '').trim().toLowerCase();
+  const target = String(ws).trim();
+  inp.value = (cur === target.toLowerCase()) ? '' : target;
+  applyLedgerFilter();
+}
+
+function focusMixSeg(seg) {
+  const panel = document.getElementById('telemetryPanel');
+  if (!panel) return;
+  if (seg) panel.setAttribute('data-focus', seg);
+  else panel.removeAttribute('data-focus');
+}
+
+function scrubSpark(evt) {
+  const svg = document.getElementById('speedSparkSvg');
+  if (!svg || svg.classList.contains('is-idle') || !sparkCoordsCache.length) return;
+  const rect = svg.getBoundingClientRect();
+  if (!rect || rect.width <= 0) return;
+  const ratio = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
+  const idx = Math.round(ratio * (sparkCoordsCache.length - 1));
+  const pt = sparkCoordsCache[idx];
+  const val = sparkRawValues[idx] || 0;
+  if (!pt) return;
+  const ch = document.getElementById('sparkCrosshair');
+  const hd = document.getElementById('sparkHoverDot');
+  const pk = document.getElementById('speedSparkPeak');
+  if (ch) { ch.setAttribute('x1', pt.x); ch.setAttribute('x2', pt.x); ch.setAttribute('opacity', '1'); }
+  if (hd) { hd.setAttribute('cx', pt.x); hd.setAttribute('cy', pt.y); hd.setAttribute('opacity', '1'); }
+  if (pk) pk.textContent = '#' + (idx + 1) + ' · ' + Math.round(val) + ' t/s';
+}
+
+function unscrubSpark() {
+  const ch = document.getElementById('sparkCrosshair');
+  const hd = document.getElementById('sparkHoverDot');
+  const pk = document.getElementById('speedSparkPeak');
+  if (ch) ch.setAttribute('opacity', '0');
+  if (hd) hd.setAttribute('opacity', '0');
+  if (pk) pk.textContent = sparkDefaultPeak;
 }
 
 document.addEventListener('keydown', e => {
@@ -2500,18 +3024,32 @@ function computeOffset(pct, circ) {
 }
 
 function calcSparkPoints(history) {
-  const W = 104, H = 32;
+  const W = 112, H = 36;
   const arr = Array.isArray(history) && history.length >= 2 ? history : new Array(20).fill(0);
-  const maxVal = Math.max(60, ...arr);
+  const rawPeak = Math.max(0, ...arr);
+  const maxVal = Math.max(60, rawPeak);
   const stepX = W / (arr.length - 1);
   const coords = arr.map((v, i) => ({
     x: Number((i * stepX).toFixed(1)),
-    y: Number((H - 3.5 - (Math.max(0, v) / maxVal) * (H - 7)).toFixed(1))
+    y: Number((H - 3.5 - (Math.max(0, v) / maxVal) * (H - 17)).toFixed(1))
   }));
-  const line = coords.map(c => c.x + ',' + c.y).join(' ');
+  let line = 'M ' + coords[0].x + ',' + coords[0].y;
+  for (let i = 1; i < coords.length - 1; i++) {
+    const mx = Number(((coords[i].x + coords[i + 1].x) / 2).toFixed(1));
+    const my = Number(((coords[i].y + coords[i + 1].y) / 2).toFixed(1));
+    line += ' Q ' + coords[i].x + ',' + coords[i].y + ' ' + mx + ',' + my;
+  }
   const last = coords[coords.length - 1] || { x: W, y: H - 3.5 };
-  return { line, area: '0,' + H + ' ' + line + ' ' + W + ',' + H, lastX: last.x, lastY: last.y };
+  if (coords.length >= 2) line += ' L ' + last.x + ',' + last.y;
+  return { line, area: line + ' L ' + W + ',' + H + ' L 0,' + H + ' Z', lastX: last.x, lastY: last.y, peakLabel: rawPeak > 0 ? (Math.round(rawPeak) + ' t/s') : '', coords, rawValues: arr };
 }
+
+(function initSparkCache() {
+  const initPts = calcSparkPoints(sparkRawValues);
+  sparkCoordsCache = initPts.coords;
+  sparkRawValues = initPts.rawValues;
+  sparkDefaultPeak = initPts.peakLabel;
+})();
 
 window.addEventListener('message', event => {
   const msg = event.data;
@@ -2572,10 +3110,23 @@ window.addEventListener('message', event => {
     if (wsPill) {
       if (tok.activeWorkspace) {
         wsPill.innerText = tok.activeWorkspace;
+        wsPill.setAttribute('data-ws', tok.activeWorkspace);
         wsPill.style.display = '';
       } else {
+        wsPill.setAttribute('data-ws', '');
         wsPill.style.display = 'none';
       }
+    }
+
+    const cacheMeter = document.getElementById('cacheHitMeter');
+    if (cacheMeter) {
+      const cRatio = tok.activeInputNum > 0 ? Math.max(0, Math.min(100, Math.round((tok.activeCachedNum / tok.activeInputNum) * 100))) : 0;
+      cacheMeter.style.setProperty('--fill', cRatio + '%');
+    }
+    const thoughtMeter = document.getElementById('thoughtMeter');
+    if (thoughtMeter) {
+      const tRatio = tok.activeOutputNum > 0 ? Math.max(0, Math.min(100, Math.round((tok.activeThoughtNum / tok.activeOutputNum) * 100))) : 0;
+      thoughtMeter.style.setProperty('--fill', tRatio + '%');
     }
 
     const ctxPill = document.getElementById('activeCtxPill');
@@ -2628,9 +3179,7 @@ window.addEventListener('message', event => {
 
     const globSub = document.getElementById('liveGlobalSub');
     if (globSub) globSub.innerText = isZh ? ('共 ' + tok.globalConvsCount + ' 个本地会话') : ('Across ' + tok.globalConvsCount + ' sessions');
-
-    const countMeta = document.getElementById('ledgerCountMeta');
-    if (countMeta) countMeta.innerText = isZh ? (tok.globalConvsCount + ' 个会话 · 点击展开明细') : (tok.globalConvsCount + ' sessions · Click row to inspect');
+    totalLedgerCount = tok.globalConvsCount || 0;
 
     if (Array.isArray(tok.conversationsList)) {
       const ledgerSig = tok.conversationsList.map(r => r.cid + ':' + r.isActive + ':' + r.msgs + ':' + r.totalNum + ':' + (r.workspace || '') + ':' + (r.avgTps || 0)).join('|');
@@ -2642,16 +3191,19 @@ window.addEventListener('message', event => {
           const colO = isZh ? '输出' : 'Output';
           const colTot = isZh ? '总吞吐' : 'Total';
           const cpTip = isZh ? '点击复制完整会话 UUID' : 'Click to copy full session UUID';
+          const noMatchMarkup = '<div class="ledger-nomatch" id="ledgerNoMatch" style="display:none;"><span>' + (isZh ? '没有匹配的会话记录' : 'No matching sessions') + '</span><button type="button" class="clear-filter-btn" onclick="clearLedgerFilter()">' + (isZh ? '清空筛选' : 'Clear filter') + '</button></div>';
           const rowsHtml = tok.conversationsList.map(r => {
             const dotCls = r.isActive ? 'row-dot is-active' : 'row-dot';
             const tag = r.isActive ? ('<span class="row-tag">' + (isZh ? '当前' : 'Active') + '</span>') : '';
-            const ws = r.workspace ? ('<span class="row-ws" title="' + esc(r.workspace) + '">' + esc(r.workspace) + '</span>') : '';
+            const wsTip = isZh ? '点击按此工作区一键筛选会话' : 'Click to filter sessions by this workspace';
+            const ws = r.workspace ? ('<button type="button" class="row-ws" data-ws="' + esc(r.workspace) + '" onclick="event.stopPropagation(); filterByWorkspace(this.dataset.ws)" title="' + wsTip + ' (' + esc(r.workspace) + ')">' + esc(r.workspace) + '</button>') : '';
             const outShow = isExact ? r.outExact : r.outFormatted;
             const totShow = isExact ? r.totalExact : r.totalFormatted;
             const share = Math.max(3, Math.min(100, Number(r.sharePct) || 4));
             const sKey = esc((r.cid + ' ' + (r.workspace || '')).toLowerCase());
-            const expCls = expandedCids.has(r.cid) ? ' is-expanded' : '';
-            const detHtml = '<div class="ledger-detail">'
+            const isExp = expandedCids.has(r.cid);
+            const expCls = isExp ? ' is-expanded' : '';
+            const detHtml = '<div class="ledger-drawer"><div class="ledger-drawer-inner"><div class="ledger-detail">'
               + '<div class="det-chip"><span class="det-k">' + (isZh ? '输入' : 'Input') + '</span><span class="det-v">' + esc(r.inFormatted || '--') + '</span></div>'
               + '<div class="det-chip"><span class="det-k">' + (isZh ? '缓存命中' : 'Cache hit') + '</span><span class="det-v">' + esc(r.cachedFormatted || '--') + ' <em>' + esc(r.cacheHitPct || '0%') + '</em></span></div>'
               + '<div class="det-chip"><span class="det-k">' + (isZh ? '新增输入' : 'Fresh in') + '</span><span class="det-v">' + esc(r.freshFormatted || '--') + '</span></div>'
@@ -2659,11 +3211,11 @@ window.addEventListener('message', event => {
               + '<div class="det-chip"><span class="det-k">' + (isZh ? '模型调用' : 'Calls') + '</span><span class="det-v">' + (r.modelSteps || r.msgs || 0) + '</span></div>'
               + '<div class="det-chip"><span class="det-k">' + (isZh ? '上下文' : 'Context') + '</span><span class="det-v">' + esc(r.contextFormatted || '--') + '</span></div>'
               + (r.avgTps > 0 ? ('<div class="det-chip"><span class="det-k">' + (isZh ? '平均流速' : 'Avg TPS') + '</span><span class="det-v">' + r.avgTps + ' t/s</span></div>') : '')
-              + '</div>';
+              + '</div></div></div>';
             return '<div class="ledger-entry' + (r.isActive ? ' is-current' : '') + expCls + '" data-cid="' + esc(r.cid) + '" data-search="' + sKey + '" data-mtime="' + (r.mtime || 0) + '" data-turns="' + (r.msgs || 0) + '" data-out="' + (r.outNum || 0) + '" data-tot="' + (r.totalNum || 0) + '">'
-              + '<div class="ledger-row" onclick="toggleLedgerRow(this, event)">'
+              + '<div class="ledger-row" role="button" tabindex="0" aria-expanded="' + (isExp ? 'true' : 'false') + '" onclick="toggleLedgerRow(this, event)" onkeydown="onLedgerRowKey(this, event)">'
               + '<div class="ledger-id"><svg class="row-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + CHEV_SVG + '</svg><span class="' + dotCls + '"></span>'
-              + '<button type="button" class="mono-copy-btn" data-cid="' + esc(r.cid) + '" onclick="event.stopPropagation(); copyCid(this.getAttribute(\'data-cid\'), this)" title="' + cpTip + ' (' + esc(r.cid) + ')">'
+              + '<button type="button" class="mono-copy-btn" data-cid="' + esc(r.cid) + '" onclick="event.stopPropagation(); copyCid(this.dataset.cid, this)" title="' + cpTip + ' (' + esc(r.cid) + ')">'
               + '<span class="mono-id">' + esc(r.cidShort) + '</span>'
               + '<svg class="copy-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + COPY_SVG + '</svg></button>'
               + tag + ws + '<span class="ledger-time">' + esc(r.timeStr) + '</span></div>'
@@ -2673,11 +3225,11 @@ window.addEventListener('message', event => {
               + '<span class="row-vol-track"><span class="row-vol-fill' + (r.isActive ? ' is-active' : '') + '" style="width:' + share + '%;"></span></span></span></div></div>'
               + detHtml + '</div>';
           }).join('');
-          bodyEl.innerHTML = rowsHtml || ('<div class="ledger-empty">' + (isZh ? '暂未检测到本地会话记录' : 'No local sessions detected yet') + '</div>');
+          bodyEl.innerHTML = (rowsHtml || ('<div class="ledger-empty">' + (isZh ? '暂未检测到本地会话记录' : 'No local sessions detected yet') + '</div>')) + noMatchMarkup;
           applyLedgerSortDom();
-          applyLedgerFilter();
         }
       }
+      applyLedgerFilter();
     }
   }
 
@@ -2692,6 +3244,8 @@ window.addEventListener('message', event => {
     const sparkLine = document.getElementById('speedSparkLine');
     const sparkArea = document.getElementById('speedSparkArea');
     const sparkDot = document.getElementById('speedSparkDot');
+    const sparkHalo = document.getElementById('speedSparkHalo');
+    const sparkPeak = document.getElementById('speedSparkPeak');
     if (spdValEl) {
       spdValEl.innerHTML = (isStreaming ? spd.currentTps : '0') + ' <span class="metric-unit">t/s</span>';
       spdValEl.style.color = isStreaming ? 'var(--c-gemini)' : 'var(--ink-primary)';
@@ -2713,12 +3267,20 @@ window.addEventListener('message', event => {
     }
     if (sparkSvg && sparkLine && sparkArea) {
       const pts = calcSparkPoints(isStreaming ? spd.history : (hasMeas ? spd.recentStepTps : spd.history));
+      sparkCoordsCache = pts.coords;
+      sparkRawValues = pts.rawValues;
+      sparkDefaultPeak = pts.peakLabel;
       sparkSvg.className = isStreaming ? 'spark-svg' : (hasMeas ? 'spark-svg is-measured-idle' : 'spark-svg is-idle');
-      sparkLine.setAttribute('points', pts.line);
-      sparkArea.setAttribute('points', pts.area);
+      sparkLine.setAttribute('d', pts.line);
+      sparkArea.setAttribute('d', pts.area);
+      if (sparkPeak) sparkPeak.textContent = pts.peakLabel;
       if (sparkDot) {
         sparkDot.setAttribute('cx', pts.lastX);
         sparkDot.setAttribute('cy', pts.lastY);
+      }
+      if (sparkHalo) {
+        sparkHalo.setAttribute('cx', pts.lastX);
+        sparkHalo.setAttribute('cy', pts.lastY);
       }
     }
   }
@@ -2763,8 +3325,7 @@ window.addEventListener('message', event => {
         pill.innerHTML = '<span class="status-dot"></span>' + st.label;
       }
 
-      const wCol = unavail ? 'transparent' : pickStroke(wPct, brandVar);
-      const fCol = fLocked ? 'transparent' : pickStroke(fPct, brandVar);
+      const wCol = (unavail || wPct <= 0) ? 'transparent' : pickStroke(wPct, brandVar);
       const wFillCls = unavail ? '' : pickFillCls(wPct, brandKey);
       const fFillCls = fLocked ? '' : pickFillCls(fPct, brandKey);
 
@@ -2775,11 +3336,10 @@ window.addEventListener('message', event => {
       const paceChip = document.getElementById(prefix + 'PaceChip');
       const fPaceTick = document.getElementById(prefix + '5hPaceTick');
       const fItem = document.getElementById(prefix + '5hItem');
+      const fIco = document.getElementById(prefix + '5hIco');
       const fVal = document.getElementById(prefix + '5hVal');
       const fBar = document.getElementById(prefix + '5hBar');
       const fTrack = document.getElementById(prefix + '5hTrack');
-      const fRing = document.getElementById(prefix + '5hRing');
-      const fRingBg = document.getElementById(prefix + '5hRingBg');
       const wRst = document.getElementById(prefix + 'WeekReset');
       const fRst = document.getElementById(prefix + '5hReset');
 
@@ -2789,9 +3349,14 @@ window.addEventListener('message', event => {
       }
       if (wBar) {
         wBar.className = 'bar-fill ' + wFillCls;
-        wBar.style.width = (unavail ? 0 : wPct) + '%';
+        wBar.style.setProperty('--fill', (unavail ? 0 : wPct) + '%');
       }
       if (wRing) { wRing.setAttribute('stroke', wCol); wRing.setAttribute('stroke-dashoffset', computeOffset(unavail ? 0 : wPct, WEEK_CIRC)); }
+      const dialLbl = document.getElementById(prefix + 'WeekDialLbl');
+      if (dialLbl) {
+        dialLbl.innerText = unavail ? '—' : (wPct <= 0 ? '0' : '7D');
+        dialLbl.className = 'ring-center' + (!unavail && wPct <= 0 ? ' is-zero' : '');
+      }
       const p = typeof pool.weeklyTimeRemPct === 'number' ? pool.weeklyTimeRemPct : null;
       if (paceTick) {
         if (!unavail && p !== null && p > 1 && p < 99) {
@@ -2829,7 +3394,8 @@ window.addEventListener('message', event => {
         }
       }
 
-      if (fItem) fItem.className = 'window-item is-secondary' + (fLocked ? ' is-locked' : '');
+      if (fItem) fItem.className = 'window-item sprint-bay' + (fLocked ? ' is-locked' : '');
+      if (fIco) fIco.innerHTML = fLocked ? LOCK_SVG : BOLT_SVG;
       if (fVal) {
         fVal.innerText = unavail ? '--' : (fLocked ? (isZh ? '暂停' : 'Paused') : (pool.fiveHourPercent !== null ? pool.fiveHourPercent + '%' : '--'));
         fVal.className = 'window-pct is-secondary' + (fLocked ? ' is-paused' : '');
@@ -2837,10 +3403,8 @@ window.addEventListener('message', event => {
       if (fTrack) fTrack.className = 'bar-track is-secondary-bar' + (fLocked ? ' is-locked-bar' : '');
       if (fBar) {
         fBar.className = 'bar-fill ' + fFillCls;
-        fBar.style.width = (fLocked ? 0 : fPct) + '%';
+        fBar.style.setProperty('--fill', (fLocked ? 0 : fPct) + '%');
       }
-      if (fRingBg) fRingBg.setAttribute('class', 'ring-bg' + (fLocked ? ' is-dashed' : ''));
-      if (fRing) { fRing.setAttribute('stroke', fCol); fRing.setAttribute('stroke-dashoffset', computeOffset(fLocked ? 0 : fPct, FIVE_CIRC)); }
 
       if (wRst) {
         const wBase = isZh ? pool.weeklyResetTimeZh : pool.weeklyResetTimeEn;
@@ -2862,8 +3426,11 @@ window.addEventListener('message', event => {
 
       const subEl = document.getElementById(prefix === 'g' ? 'geminiModelsSub' : 'claudeModelsSub');
       if (subEl && Array.isArray(models) && models.length > 0) {
+        const bPrefix = prefix === 'g' ? 'Gemini' : 'Claude';
+        const hasThink = prefix === 'c' && models.some(m => /thinking/i.test(m));
         subEl.title = models.join(' · ');
-        subEl.innerHTML = models.slice(0, maxShow).map(m => '<span class="model-chip">' + esc(m) + '</span>').join('');
+        subEl.innerHTML = models.slice(0, maxShow).map((m, idx) => '<span class="model-chip" title="' + esc(m) + '">' + esc(compactChip(m, bPrefix, idx)) + '</span>').join('')
+          + (hasThink ? '<span class="model-chip is-meta">Thinking</span>' : '');
       }
     };
 

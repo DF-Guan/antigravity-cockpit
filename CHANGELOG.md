@@ -1,5 +1,21 @@
 # Change Log (更新日志)
 
+## [2.1.18] - 2026-12-28
+### Changed & Polished
+- **🎨 驾驶舱精密仪表视觉二阶精炼 (`Warm Precision Instrument v2`, `src/ui/dashboard.js`)**:
+  - **双卡片像素级水平基线对齐**：将 Gemini / Claude 型号芯片收紧为单行无冗余前缀展示（首项锚定品牌名、后续精简显示，悬浮提示保留全称），彻底消除右卡与左卡高度错落导致的留白断层；
+  - **单一主计时表盘 + 内嵌 5h 战术凹槽**：7 天周额度升级为 `28px` 主数字与 `44×44` 12 刻度精密环形表盘（表心印刻 `7D` 标牌并补齐配额区「时间基准」图例）；移除重复次级小圆环，将 5 小时冲刺收入独立内凹式战术槽（`.sprint-bay`），按激活/锁定状态自动切换闪电/锁具图标；
+  - **可交互示波流速图 & 联动 Token 构成条**：进度条填充升级为 `transform: translateX(...)` 纯合成层动画（零布局重排）；流速曲线升级为二次贝塞尔平滑曲线 + 峰值标尺刻度 + 鼠标悬停十字准星逐点读数；悬停 Token 构成条任意分区可联动高亮下方对应指标卡片，并在缓存与输出卡片底部新增 `2px` 比例微轨；
+  - **丝滑抽屉动效、一键工作区筛选与键盘可达性**：会话账本行展开升级为可打断的 `grid-template-rows: 0fr → 1fr` 过渡并支持 `Tab` / `Enter` / `Space` 键盘操作；点击任意工作区标签可一键切换仓库筛选，筛选框内置 `/` 键帽提示、定制清空 `×` 按钮、动态匹配计数与空态，页脚快捷键升级为实体微键帽（`<kbd>`）。
+
+### Fixed
+- **🎨 根治经典浅色 / 彩色状态栏主题下状态栏发灰不可见与驾驶舱白底白卡缺陷 (`src/utils/themeEngine.js`, `src/ui/statusBar.js`, `src/ui/dashboard.js`, `src/extension.js`)**:
+  - **根因定位**：`Visual Studio Light`、`Default Light+`、`Quiet Light`（`#705697`）、`Default Dark+`、`Red`（`#700000`）及无文件夹窗口（`#68217A`）/ 调试态（`#CC6633`）下，编辑器虽为浅色/深色，但底部状态栏为高饱和彩色背景（如 `#007ACC` 亮蓝配白字），仅靠 `activeColorTheme.kind` 会输出蓝底蓝标/蓝底深绿字（对比度仅 `1.1:1`）；同时 `Light Modern` / `Visual Studio Light` 下 `--vscode-editor-background = #FFFFFF` 会导致驾驶舱卡片与画布同白；
+  - **全主题真实解析 + WCAG 2.1 自动对比度引擎**：新增 `src/utils/themeEngine.js`，直读当前激活主题 JSONC（含 `include` 继承链与 `workbench.colorCustomizations` 自定义覆盖），将状态栏精确分类为 `light-neutral` / `dark-neutral` / `colored-dark` / `colored-light` 四种物理态，自动解耦**状态栏**与**悬浮窗**色盘；在彩色状态栏上自动继承原生高对比前景色、规避同色相冲突并在严重告警时启用原生 `statusBarItem.errorBackground`；
+  - **驾驶舱原生主题色派生层级**：引入 CSS `color-mix()` 基于 `--vscode-editor-background` / `--vscode-sideBar-background` / `--vscode-editor-foreground` 实时派生卡片、凹槽与边框层级，彻底消除浅色白底白卡并原生融入 Solarized / Tokyo Night / SynthWave / Red / Light Modern / Visual Studio Light 等全系主题；同步监听主题切换、配色自定义、工作区增删与调试会话热刷新。
+- **🛠️ 修复 Webview 内嵌 `<script>` 字符串引号转义导致客户端交互失效 (`src/ui/dashboard.js`, `test/verify_feature_map.js`)**:
+  - 根因定位：外层模板字符串内 `\'data-cid\'` 被消费为未转义单引号，破坏内嵌脚本语法；已改为无引号 `this.dataset.cid` 并在 `FM-27` 自动化测试中永久加入 `new Function()` 语法机械门禁，彻底杜绝内嵌脚本语法故障。
+
 ## [2.1.17] - 2026-12-27
 ### Added & Optimized
 - **🎨 驾驶舱与悬浮窗视觉精炼升级 (`Warm Precision Instrument`, `src/ui/dashboard.js`, `src/ui/statusBar.js`)**:
