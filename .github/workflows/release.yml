@@ -30,7 +30,7 @@ jobs:
         run: |
           npx -y @vscode/vsce package --no-dependencies
 
-      - name: Extract Tag & VSIX Path
+      - name: Extract Tag, VSIX Path & Release Notes
         id: vars
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
@@ -38,6 +38,37 @@ jobs:
           echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
           echo "vsix_file=antigravity-cockpit-${VERSION}.vsix" >> $GITHUB_OUTPUT
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            const tag = process.argv[2];
+            const repo = process.argv[3];
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n").split("\n");
+            const start = lines.findIndex(l => l.startsWith("## [" + ver + "]"));
+            let body = "";
+            let prevVer = "";
+            if (start >= 0) {
+              let end = lines.length;
+              for (let i = start + 1; i < lines.length; i++) {
+                if (lines[i].startsWith("## [")) {
+                  end = i;
+                  const pm = lines[i].match(/^## \[([^\]]+)\]/);
+                  if (pm) prevVer = pm[1];
+                  break;
+                }
+              }
+              body = lines.slice(start + 1, end).join("\n").trim();
+            }
+            if (body) {
+              body = "## What\x27s New in " + tag + "\n\n" + body;
+            } else {
+              body = "## " + tag;
+            }
+            if (prevVer) {
+              body += "\n\n---\n**Full Changelog**: https://github.com/" + repo + "/compare/v" + prevVer + "..." + tag;
+            }
+            fs.writeFileSync("release_notes.md", body + "\n", "utf8");
+          ' "${VERSION}" "${TAG_NAME}" "${GITHUB_REPOSITORY}"
 
       - name: Publish to Open VSX Registry
         if: env.OVSX_PAT != ''
@@ -50,6 +81,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.vars.outputs.vsix_file }}
-          generate_release_notes: true
+          body_path: release_notes.md
+          generate_release_notes: false
           draft: false
           prerelease: false

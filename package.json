@@ -1,8 +1,8 @@
 {
   "name": "antigravity-cockpit",
   "displayName": "Antigravity Private Cockpit – 100% Offline AI Quota Monitor",
-  "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE & VS Code. Zero telemetry, zero external network requests, zero token leaks. Real-time Gemini & Claude quota tracker, physical token audit, and live velocity HUD.",
-  "version": "2.1.19",
+  "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE & VS Code. Zero telemetry, real-time Gemini & Claude dual-window sync, SQLite exact token audit, native sidebar view, 7-day burn & workspace ledger, proactive alerts, and universal multi-theme HUD.",
+  "version": "2.1.20",
   "publisher": "DF-Guan",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -24,9 +24,13 @@
     "claude",
     "orchestrator",
     "status-bar",
+    "sidebar",
+    "sqlite",
+    "theme",
     "token-speed",
     "cockpit",
-    "security"
+    "security",
+    "open-vsx"
   ],
   "categories": [
     "Machine Learning",
@@ -98,14 +102,14 @@
           "default": 50,
           "minimum": 1,
           "maximum": 99,
-          "description": "Quota percentage below which digits turn warning orange (default: 50%)."
+          "description": "Quota percentage below which status indicators turn amber Watch (default: 50%)."
         },
         "agPrivateCockpit.criticalThreshold": {
           "type": "number",
           "default": 20,
           "minimum": 1,
           "maximum": 99,
-          "description": "Quota percentage below which digits turn critical red (default: 20%)."
+          "description": "Quota percentage below which status indicators turn critical red and trigger proactive alerts (default: 20%)."
         },
         "agPrivateCockpit.defaultLanguage": {
           "type": "string",
@@ -120,7 +124,7 @@
             "Always use Chinese (中文)",
             "Always use English"
           ],
-          "description": "Default display language for cockpit dashboard (auto / zh / en)."
+          "description": "Default display language for cockpit dashboard, sidebar view, status bar tooltip, and alerts (auto / zh / en)."
         },
         "agPrivateCockpit.showGemini": {
           "type": "boolean",
@@ -135,7 +139,7 @@
         "agPrivateCockpit.showTokenSpeed": {
           "type": "boolean",
           "default": true,
-          "description": "Toggle recent conversation Token Speed (t/s) indicator on status bar (default: true)."
+          "description": "Toggle real-time Token generation velocity (t/s) indicator on the status bar (default: true)."
         },
         "agPrivateCockpit.hideIdleSpeed": {
           "type": "boolean",

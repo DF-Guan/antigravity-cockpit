@@ -1,7 +1,25 @@
 # Change Log (更新日志)
 
+## [2.1.20] - 2026-12-29
+### Documentation, Marketplace Metadata & Release Pipeline Sync
+- **📋 Automated Release Notes Extraction (`.github/workflows/release.yml`)**: Automatically extracts the exact `## [X.Y.Z]` section from `CHANGELOG.md` into every GitHub Release body (replacing blank auto-generated links on tag pushes).
+- **🌐 Open VSX & GitHub Documentation Refresh (`README.md`, `README_zh.md`, `package.json`, `CHANGELOG.md`)**:
+  - Replaced broken relative Markdown links (`README_zh.md`, `LICENSE`) with absolute GitHub URLs so Open VSX Marketplace links always resolve cleanly, and added `?v=2.1.20` cache-busting query strings to all preview image URLs;
+  - Added a **What's New** highlights block, a dedicated **Universal Multi-Theme Engine (21+ Themes)** pillar, updated **Anthropic Claude** exhausted/locked/unavailable & proactive alert copy, refreshed **Programmatic Public API** examples (`dailyBurn`, `workspaceSummary`, `activeLastStepTps`, `fiveHourDisabled`), and added a **Dashboard & Sidebar Keyboard Shortcuts** reference table;
+  - Refreshed `package.json` marketplace description, keywords, and setting descriptions (`warningThreshold`, `criticalThreshold`, `defaultLanguage`, `showTokenSpeed`), and added concise English summaries alongside Chinese details in `CHANGELOG.md` for `v2.1.15`–`v2.1.20`;
+  - Updated `CONTRIBUTING.md` (dynamic `src/**/*.js` syntax verification) and `.github/ISSUE_TEMPLATE/bug_report.yml` (`v2.1.20` version placeholder), and added automated regression guard `FM-34`.
+- **📝 中文摘要（文档、插件市场说明与发版流水线同步）**:
+  - 修复 `.github/workflows/release.yml` 仅配 `generate_release_notes` 导致直接推 Tag 发版正文为空的问题，改为自动从 `CHANGELOG.md` 精确提取对应版本更新说明；
+  - 全面同步 GitHub 与 Open VSX 的双语 `README`、扩展市场简介与设置项文案、预览图版本缓存参数 `?v=2.1.20`、Open VSX 绝对链接、多主题引擎章节、最新 API 示例与键盘快捷键表，并补齐 `v2.1.15`–`v2.1.20` 英文摘要及 `FM-34` 自动化防回退校验。
+
 ## [2.1.19] - 2026-12-28
-### Added
+### Highlights (EN)
+- **Native Activity Bar Sidebar View**: Dock the full cockpit in the primary or secondary sidebar (`Antigravity Cockpit`) with narrow-width layout adaptation and zero-IPC throttling when hidden.
+- **7-Day Daily Burn & Sessions | Workspaces Ledger**: Added an interactive 7-day daily token burn micro-histogram (`dbExactCacheV3`) and a segmented **Sessions | Workspaces** repository leaderboard with 1-click drill-down.
+- **Proactive Edge Alerts, Auto-Hide Idle Speed & Markdown Report (`C`)**: Added `enableNotifications` (critical/exhausted drops & `5h` 100% recovery), `hideIdleSpeed`, and 1-click sanitized Markdown audit report export (`C`).
+- **96% Smaller VSIX & Hardening**: Slimmed `.vsix` from `3.94 MB` down to `~153 KB`, added `process.execPath`-relative `agy.exe` discovery, aligned restored `peakTps <= 400`, and switched CI/Release syntax checks to dynamic `src/**/*.js` scanning.
+
+### Added (中文详情)
 - **📌 原生侧边栏常驻驾驶舱视图 (`package.json`, `assets/sidebar-icon.svg`, `src/ui/dashboard.js`, `src/extension.js`)**:
   - 在 Activity Bar 新增定制单色矢量图标与 `WebviewViewProvider`（`agPrivateCockpit.sidebarView`），可将驾驶舱直接常驻左侧/右侧边栏并自动适配窄屏布局，后台隐藏时零 IPC 消耗。
 - **📊 7 天每日吞吐微柱图 & 「按会话 | 按项目」仓库汇总账本 (`src/services/tokenScanner.js`, `src/ui/dashboard.js`)**:
@@ -18,7 +36,12 @@
   - 对齐 `speedEngine` 重启恢复 `peakTps` 上限至 `<= 400`；`findAgyBinary()` 新增基于 `process.execPath` 推导同级 `resources/bin/agy.exe` 兜底；高对比度模式补齐进度条外框；CI / Release 改为动态扫描校验 `src/` 全部 `.js` 文件。
 
 ## [2.1.18] - 2026-12-28
-### Changed & Polished
+### Highlights (EN)
+- **Universal Multi-Theme Engine (`src/utils/themeEngine.js`)**: Resolves active JSONC themes (`include` chains + `workbench.colorCustomizations`) with a WCAG 2.1 contrast guard (`>= 4.3:1`), decoupling Status Bar vs Tooltip palettes (fixing low-contrast blue/colored status bars such as `Visual Studio Light` `#007ACC`, `Quiet Light`, `Red`) and deriving native `color-mix()` dashboard surfaces (fixing white-on-white cards in `Light Modern`).
+- **Warm Precision Instrument v2 Dashboard**: Baseline-aligned Gemini/Claude cards, 12-tick `7D` chronograph dial + recessed `5h` tactical bay, interactive crosshair Bezier sparkline, hover-linked token mix strip, smooth collapsible rows (`Enter`/`Space`), and 1-click workspace pill filtering.
+- **Webview Script Guard**: Fixed single-quote escaping in `data-cid` click handlers and added a permanent `new Function()` syntax gate (`FM-27`).
+
+### Changed & Polished (中文详情)
 - **🎨 驾驶舱精密仪表视觉二阶精炼 (`Warm Precision Instrument v2`, `src/ui/dashboard.js`)**:
   - **双卡片像素级水平基线对齐**：将 Gemini / Claude 型号芯片收紧为单行无冗余前缀展示（首项锚定品牌名、后续精简显示，悬浮提示保留全称），彻底消除右卡与左卡高度错落导致的留白断层；
   - **单一主计时表盘 + 内嵌 5h 战术凹槽**：7 天周额度升级为 `28px` 主数字与 `44×44` 12 刻度精密环形表盘（表心印刻 `7D` 标牌并补齐配额区「时间基准」图例）；移除重复次级小圆环，将 5 小时冲刺收入独立内凹式战术槽（`.sprint-bay`），按激活/锁定状态自动切换闪电/锁具图标；
@@ -34,7 +57,12 @@
   - 根因定位：外层模板字符串内 `\'data-cid\'` 被消费为未转义单引号，破坏内嵌脚本语法；已改为无引号 `this.dataset.cid` 并在 `FM-27` 自动化测试中永久加入 `new Function()` 语法机械门禁，彻底杜绝内嵌脚本语法故障。
 
 ## [2.1.17] - 2026-12-27
-### Added & Optimized
+### Highlights (EN)
+- **Real SQLite Step TPS & 3.5× Faster Idle**: Decoded protobuf step generation timestamps (`f6 -> f7`) for authentic `lastStepTps`, `avgStepTps`, and a 20-step sparkline even when idle; cut deep-idle scanner overhead from `5.41ms` to `1.53ms`.
+- **Zero-Lock `?immutable=1` & PK-Chunked SQLite Audit**: Prevented `0-byte` `.db-wal` timestamp drift on archived DBs, hydrated 100MB+ databases in bounded `~3ms` primary-key chunks, and fixed dual-root deduplication.
+- **Pace Badges, Sortable Expandable Ledger & Plan-Aware Fallback**: Added 7-day pace chips, `5h` pace ticks, `512K` context micro-gauge, sortable/expandable ledger rows with keyboard shortcuts (`R`, `/`, `E`, `Esc`), `Not in plan (--)` for accounts without Claude pools, and `<0.5%` non-zero `1%` floor.
+
+### Added & Optimized (中文详情)
 - **🎨 驾驶舱与悬浮窗视觉精炼升级 (`Warm Precision Instrument`, `src/ui/dashboard.js`, `src/ui/statusBar.js`)**:
   - **画布质感与表面层次**：深色碳黑与浅色暖建筑纸画布引入 `22px` 精密仪器微点阵背景与顶部高光边线、卡片角隅品牌光晕及浅色双层纸感阴影；顶栏装配专属 Antigravity 双弧罗盘徽标；
   - **非对称精密计时器表盘**：7 天主配额升级为 `25px` 醒目数字 + `34px` 双环刻度表盘，5 小时副配额为 `17px` + `26px` 次级表盘；凹槽进度条内置 `25%/50%/75%` 精密刻度刻痕、品牌微渐变填充、前沿亮刃高光与三角指针形节奏刻度线（Pace Tick）；
@@ -63,7 +91,12 @@
   - 对含下划线（如 `cross_agent_acceptance_issue4`）或特殊符号的工作区名进行 Markdown/HTML 实体转义，防止被解析为斜体或破坏标签；将复制会话按钮改为 `data-cid` 属性读取并补齐单引号 `&#39;` 转义，扩展工作区路径 URI 解析兼容 `+`、`()` 与多字节字符。
 
 ## [2.1.16] - 2026-12-25
-### Fixed
+### Highlights (EN)
+- **Exhausted Weekly & Locked `5h` Bucket Fix**: Accurately handles `disabled: true` when a weekly pool reaches `0%`, displaying `Paused / Locked by weekly limit` instead of false `100% Full`, plus live ISO countdowns.
+- **53-Bit Varint & Cursor-Cached SQLite Audit**: Fixed 32-bit signed overflow in protobuf decoding and extracted real fresh input, KV-cache hit rate, thinking tokens, and workspace names directly from SQLite steps.
+- **Dashboard Micro-Instruments & Velocity Accuracy**: Eliminated startup velocity spikes, added a 20-point SVG sparkline, 3-segment token composition strip, 7-day pace tick, searchable ledger, and 1-click UUID copy.
+
+### Fixed (中文详情)
 - **🛑 修复周额度耗尽 (`0%`) 时 `5h` 锁定桶误显示为 `100% 满额就绪` 的严重缺陷 (`src/services/quotaService.js`, `src/ui/statusBar.js`, `src/ui/dashboard.js`)**:
   - 精准识别 `agy usage --json` 中的 `disabled: true` 与周限额耗尽锁定状态（`fiveHourDisabled`），在状态栏显示柔和灰态 `(5h --)`、在悬浮窗与驾驶舱显示「暂停 / 受周限额锁定」（`Paused / Locked by weekly limit`）与斜纹锁定轨道，杜绝误报绿色 `100%`；
   - 新增「已耗尽 / Exhausted」第四级状态徽章与基于 `reset_time` ISO 时间戳的动态实时倒计时与本地重置时刻（如 `12-26 01:27`），避免读缓存或待机降频期间倒计时停滞。
@@ -82,7 +115,12 @@
   - **表面物理层级调优**：强化浅色模式卡片立体投影（`0 1px 3px rgba(28,25,23,0.10)`）与深色模式顶部高光边线、品牌微渐变顶边及 `@media (hover: hover)` 悬停守卫。
 
 ## [2.1.15] - 2026-12-20
-### Added
+### Highlights (EN)
+- **Antigravity IDE 2.10+ Official `agy` CLI Sync**: Reads live quota pools and model groups via `agy usage --json` with automatic `< 2.10` loopback fallback, multi-group scoring, and schema-versioned cache migration.
+- **Latest Official Model Matrix & Deduplication**: Synced with Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator, Enterprise models, and Claude Opus 5.5 / Sonnet 5.5 (Thinking), merging thinking-level variants into canonical families.
+- **144× Faster Scanner & Full UI Redesign**: Added dual data-root support (`~/.gemini/antigravity` + `~/.gemini/antigravity-ide`) with signature caching (`864ms -> 6ms`), zero-flicker `postMessage` updates, responsive `@container` dashboard, theme-aware status bar, and hairline-bar hover tooltip.
+
+### Added (中文详情)
 - **📂 双代数据目录全自动兼容 (`~/.gemini/antigravity` + `~/.gemini/antigravity-ide`)**:
   - `speedEngine.js` 与 `tokenScanner.js` 升级为双根目录自动探测，同时扫描新版 `~/.gemini/antigravity/` 与旧版 `~/.gemini/antigravity-ide/` 下的 `conversations/`（兼容 `.db` / `.db-wal` / `.pb`）与 `brain/`；
   - 精确排除 `.system_generated/logs/chunks` 分片与 `transcript_full.jsonl` 重复字节计入，并支持纯 Brain 会话回退计量，彻底解决新版 Antigravity 活跃会话漏扫问题。

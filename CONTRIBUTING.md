@@ -19,12 +19,7 @@ Thank you for your interest in contributing to **Antigravity Private Cockpit**! 
 
 3. **Validate code syntax & integrity**:
    ```bash
-   node -c src/extension.js
-   node -c src/services/quotaService.js
-   node -c src/services/speedEngine.js
-   node -c src/services/tokenScanner.js
-   node -c src/ui/statusBar.js
-   node -c src/ui/dashboard.js
+   node -e "const fs=require('fs'),p=require('path'),cp=require('child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(p.join(d,e.name)):(e.name.endsWith('.js')?[p.join(d,e.name)]:[]));for(const f of walk('src')){cp.execFileSync(process.execPath,['-c',f],{stdio:'inherit'});}"
    npm test
    ```
 

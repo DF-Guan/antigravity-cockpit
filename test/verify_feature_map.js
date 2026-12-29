@@ -716,6 +716,30 @@ try {
         "FM-33 [Feature 7]: Workspace Summary, 7-Day Burn, Sidebar View & Markdown Report Export",
         `wsLen=${wsAgg.length}, burnLen=${burn7.length}, hasSidebar=${hasSidebarContrib}`
     );
+
+    // FM-34: Open VSX / GitHub docs link integrity, preview image cache-buster, and automated CHANGELOG release-notes extraction
+    const releaseYml = fs.readFileSync(path.join(projectRoot, '.github', 'workflows', 'release.yml'), 'utf8');
+    const brokenRelLinks = [
+        { file: 'README.md', bad: ['](README_zh.md)', '](LICENSE)', '](CHANGELOG.md)', '](SECURITY.md)'] },
+        { file: 'README_zh.md', bad: ['](README.md)', '](LICENSE)', '](CHANGELOG.md)', '](SECURITY.md)'] }
+    ].flatMap(({ file, bad }) => {
+        const text = file === 'README.md' ? readmeEn : readmeZh;
+        return bad.filter(p => text.includes(p)).map(p => `${file}:${p}`);
+    });
+    const rawImgsEn = readmeEn.match(/https:\/\/raw\.githubusercontent\.com\/[^\s)]+/g) || [];
+    const rawImgsZh = readmeZh.match(/https:\/\/raw\.githubusercontent\.com\/[^\s)]+/g) || [];
+    const expectedQuery = `?v=${pkg.version}`;
+    const staleImgUrls = [...rawImgsEn, ...rawImgsZh].filter(u => !u.endsWith(expectedQuery));
+    assert(
+        brokenRelLinks.length === 0 &&
+        rawImgsEn.length >= 2 &&
+        rawImgsZh.length >= 2 &&
+        staleImgUrls.length === 0 &&
+        releaseYml.includes('body_path: release_notes.md') &&
+        releaseYml.includes('CHANGELOG.md'),
+        "FM-34 [Feature 7]: Open VSX Absolute Links, Preview Image Cache-Buster & Automated Release Notes",
+        `brokenRelLinks=[${brokenRelLinks.join(',')}], staleImgUrls=[${staleImgUrls.join(',')}]`
+    );
 } catch (e) {
     assert(false, "FM-10..30 [Feature 7]: v2.1.17 Regression Invariants", e.message);
 }
