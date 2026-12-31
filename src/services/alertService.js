@@ -16,10 +16,42 @@ const prevSnapshot = {
     claude: { w: null, f: null, fLocked: false }
 };
 
-function resetAlertTracker() {
+let persistentAlertStorage = null;
+const ALERT_DEDUPE_WINDOW_MS = 120000;
+
+function initAlertServiceStorage(globalState) {
+    persistentAlertStorage = globalState || null;
+}
+
+function resetAlertTracker(clearStorage = false) {
     prevSnapshot.initialized = false;
     prevSnapshot.gemini = { w: null, f: null, fLocked: false };
     prevSnapshot.claude = { w: null, f: null, fLocked: false };
+    if (clearStorage) {
+        persistentAlertStorage = null;
+    }
+}
+
+function shouldSuppressCrossWindowAlert(ev, nowMs = Date.now()) {
+    if (!persistentAlertStorage || typeof persistentAlertStorage.get !== 'function') return false;
+    try {
+        const key = `${ev.pool}:${ev.type}`;
+        const raw = persistentAlertStorage.get('agPrivateCockpit.alertDedupeV1', {});
+        const map = (raw && typeof raw === 'object') ? Object.assign({}, raw) : {};
+        const lastTs = Number(map[key]) || 0;
+        if (lastTs > 0 && (nowMs - lastTs) < ALERT_DEDUPE_WINDOW_MS) {
+            return true;
+        }
+        map[key] = nowMs;
+        // Prune expired keys
+        for (const k of Object.keys(map)) {
+            if (nowMs - (Number(map[k]) || 0) > ALERT_DEDUPE_WINDOW_MS * 4) delete map[k];
+        }
+        if (typeof persistentAlertStorage.update === 'function') {
+            persistentAlertStorage.update('agPrivateCockpit.alertDedupeV1', map);
+        }
+    } catch (_) { /* Explicit safe fallback: non-blocking */ }
+    return false;
 }
 
 function evaluatePoolTransitions(poolKey, displayName, pool, prev, critPct, isZh) {
@@ -123,12 +155,20 @@ function evaluateQuotaAlerts(liveQuotaState, lang, onOpenDashboard) {
     prevSnapshot.gemini = nextG;
     prevSnapshot.claude = nextC;
 
-    if (!enabled || events.length === 0 || !vscode || !vscode.window) {
-        return events;
+    const emitted = [];
+    const nowMs = Date.now();
+    for (const ev of events) {
+        if (!shouldSuppressCrossWindowAlert(ev, nowMs)) {
+            emitted.push(ev);
+        }
+    }
+
+    if (!enabled || emitted.length === 0 || !vscode || !vscode.window) {
+        return emitted;
     }
 
     const actionLbl = isZh ? '打开驾驶舱' : 'Open Dashboard';
-    for (const ev of events) {
+    for (const ev of emitted) {
         const showFn = ev.level === 'warn'
             ? vscode.window.showWarningMessage
             : vscode.window.showInformationMessage;
@@ -141,10 +181,11 @@ function evaluateQuotaAlerts(liveQuotaState, lang, onOpenDashboard) {
         }
     }
 
-    return events;
+    return emitted;
 }
 
 module.exports = {
+    initAlertServiceStorage,
     evaluateQuotaAlerts,
     evaluatePoolTransitions,
     resetAlertTracker

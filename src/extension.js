@@ -1,11 +1,11 @@
 const vscode = require('vscode');
 const { getEffectiveLang } = require('./utils/i18n');
-const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState, refreshPoolLiveCountdowns } = require('./services/quotaService');
+const { liveQuotaState, fetchLiveQuota, restoreSavedQuotaState, refreshPoolLiveCountdowns, initQuotaServiceStorage } = require('./services/quotaService');
 const { liveSpeedState, updateLiveSpeedEngine, initSpeedEngineStorage } = require('./services/speedEngine');
-const { tokenAnalyticsState, computeLiveTokenAnalytics, initTokenScannerStorage } = require('./services/tokenScanner');
-const { evaluateQuotaAlerts } = require('./services/alertService');
+const { tokenAnalyticsState, computeLiveTokenAnalytics, initTokenScannerStorage, buildAuditExportData } = require('./services/tokenScanner');
+const { initAlertServiceStorage, evaluateQuotaAlerts } = require('./services/alertService');
 const { initStatusBarItems, renderStatusBar, invalidateThemeCache } = require('./ui/statusBar');
-const { showDashboard, registerSidebarView, updateDashboardIfOpen, showQuickOverview } = require('./ui/dashboard');
+const { showDashboard, registerSidebarView, updateDashboardIfOpen, exportAuditDialog, showQuickOverview } = require('./ui/dashboard');
 
 let refreshTimer;
 let speedTimer;
@@ -14,11 +14,13 @@ let lastQuotaFetchAt = 0;
 let wasStreaming = false;
 
 function activate(context) {
-    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.1.20';
+    const extVersion = (context.extension && context.extension.packageJSON) ? context.extension.packageJSON.version : '2.2.0';
     console.log(`[Antigravity Private Cockpit] v${extVersion} 激活`);
 
+    initQuotaServiceStorage(context.globalState);
     initTokenScannerStorage(context.globalState);
     initSpeedEngineStorage(context.globalState);
+    initAlertServiceStorage(context.globalState);
 
     currentLang = context.globalState.get('agPrivateCockpit.lang', getEffectiveLang());
     computeLiveTokenAnalytics();
@@ -30,11 +32,17 @@ function activate(context) {
 
     initStatusBarItems(context, 'agPrivateCockpit.openDashboard');
 
+    const runExportAudit = () => {
+        const payload = buildAuditExportData(tokenAnalyticsState, liveQuotaState, liveSpeedState);
+        exportAuditDialog(payload, currentLang);
+    };
+
     const handleDashboardCommand = (cmd, payload) => {
         if (cmd === 'refresh') fetchAndRefresh(context, true);
         else if (cmd === 'openSettings') vscode.commands.executeCommand('agPrivateCockpit.openNativeSettings');
         else if (cmd === 'toggleLang') setLanguage(context, currentLang === 'zh' ? 'en' : 'zh');
         else if (cmd === 'openOfficialModelsDoc') vscode.env.openExternal(vscode.Uri.parse('https://antigravity.google/docs/models'));
+        else if (cmd === 'exportAudit') runExportAudit();
         else if (cmd === 'copyText' && payload && vscode.env && vscode.env.clipboard) {
             vscode.env.clipboard.writeText(String(payload));
         }
@@ -53,12 +61,14 @@ function activate(context) {
         vscode.commands.registerCommand('agPrivateCockpit.quickOverview', () => {
             showQuickOverview(context, liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, {
                 onOpenDashboard: () => vscode.commands.executeCommand('agPrivateCockpit.openDashboard'),
+                onExportAudit: runExportAudit,
                 onOpenModelsDoc: () => vscode.commands.executeCommand('agPrivateCockpit.openModelsDoc'),
                 onToggleLang: () => setLanguage(context, currentLang === 'zh' ? 'en' : 'zh'),
                 onOpenSettings: () => vscode.commands.executeCommand('agPrivateCockpit.openNativeSettings'),
                 onRefresh: () => fetchAndRefresh(context, true)
             });
         }),
+        vscode.commands.registerCommand('agPrivateCockpit.exportAudit', runExportAudit),
         vscode.commands.registerCommand('agPrivateCockpit.refresh', () => fetchAndRefresh(context, true)),
         vscode.commands.registerCommand('agPrivateCockpit.toggleLang', () => {
             setLanguage(context, currentLang === 'zh' ? 'en' : 'zh');
@@ -108,24 +118,25 @@ function activate(context) {
     fetchAndRefresh(context, false);
     restartAutoRefresh(context);
 
-    // ⚡ Ultra-low-overhead velocity & incremental token loop (idle-throttled, zero UI flicker)
+    // ⚡ Ultra-low-overhead velocity & adaptive hydration loop (3s while hydrating DBs, 30s deep idle)
     let idleHeartbeatCount = 0;
     speedTimer = setInterval(() => {
         const speed = updateLiveSpeedEngine();
         const isStreaming = Boolean(speed && speed.isStreaming);
         const isLanding = Boolean(speed && speed.consecutiveIdleCount <= 2);
         const hasDelta = Boolean(speed && speed.hasPhysicalDelta);
+        const hydrationDue = Boolean(tokenAnalyticsState.hasPendingHydration) && idleHeartbeatCount >= 1;
 
         if (wasStreaming && !isStreaming) {
             fetchAndRefresh(context, false);
         }
         wasStreaming = isStreaming;
 
-        if (isStreaming || isLanding || hasDelta || idleHeartbeatCount >= 19) {
+        if (isStreaming || isLanding || hasDelta || hydrationDue || idleHeartbeatCount >= 19) {
             idleHeartbeatCount = 0;
             computeLiveTokenAnalytics();
-            refreshPoolLiveCountdowns(liveQuotaState.gemini);
-            refreshPoolLiveCountdowns(liveQuotaState.claude);
+            refreshPoolLiveCountdowns(liveQuotaState.gemini, 'gW');
+            refreshPoolLiveCountdowns(liveQuotaState.claude, 'cW');
             renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
             updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
         } else {
@@ -149,8 +160,8 @@ async function fetchAndRefresh(context, manual = false) {
         const configuredMs = Math.max(5, cfg.get('refreshIntervalSeconds', 15)) * 1000;
         const idleMinInterval = Math.max(configuredMs, 45000);
         if (lastQuotaFetchAt > 0 && (now - lastQuotaFetchAt) < idleMinInterval) {
-            refreshPoolLiveCountdowns(liveQuotaState.gemini);
-            refreshPoolLiveCountdowns(liveQuotaState.claude);
+            refreshPoolLiveCountdowns(liveQuotaState.gemini, 'gW');
+            refreshPoolLiveCountdowns(liveQuotaState.claude, 'cW');
             renderStatusBar(currentLang, liveQuotaState, liveSpeedState, tokenAnalyticsState, false);
             updateDashboardIfOpen(liveQuotaState, liveSpeedState, tokenAnalyticsState, currentLang, false);
             return;

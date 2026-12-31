@@ -14,12 +14,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: '20.x'
+          node-version: '24.x'
 
       - name: Syntax Check & Test Suite
         run: |
@@ -78,7 +78,7 @@ jobs:
           npx -y ovsx publish "${{ steps.vars.outputs.vsix_file }}" -p ${{ secrets.OVSX_PAT }}
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.1.1
         with:
           files: ${{ steps.vars.outputs.vsix_file }}
           body_path: release_notes.md

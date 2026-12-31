@@ -10,8 +10,8 @@ body:
     id: version
     attributes:
       label: Cockpit Extension Version
-      description: What version of the extension are you running? (e.g. v2.1.20)
-      placeholder: v2.1.20
+      description: What version of the extension are you running? (e.g. v2.2.0)
+      placeholder: v2.2.0
     validations:
       required: true
   - type: textarea

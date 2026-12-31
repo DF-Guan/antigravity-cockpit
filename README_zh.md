@@ -18,25 +18,24 @@
 
 ---
 
-## ✨ 近期核心升级亮点（`v2.1.17` – `v2.1.20`）
+## ✨ `v2.2.0` 核心升级亮点
 
-- **📌 原生 Activity Bar 侧边栏常驻视图**：左侧/右侧边栏新增定制矢量图标与常驻驾驶舱视图（`Antigravity Cockpit`），自动适配窄屏并在隐藏时保持零 IPC 消耗。
-- **🎨 全主题 WCAG 2.1 自适应引擎**：直读当前激活主题 JSONC（含 `include` 继承链与 `workbench.colorCustomizations` 自定义覆写），解耦状态栏与悬浮窗色盘，并以 CSS `color-mix()` 原生派生驾驶舱表面，根治 `Visual Studio Light`（`#007ACC` 蓝底）发灰不可见与 `Light Modern` 白底白卡问题。
-- **📊 7 天每日吞吐柱图 & 「按会话 | 按项目」仓库汇总账本**：新增交互式 7 天每日消耗微柱图、「按会话 / 按项目」双态切换、点击任意工作区胶囊一键过滤，以及 `/` 快捷键即时检索。
-- **🔔 边缘触发本地告警 & 一键复制 Markdown 报告（`C`）**：支持额度跌破 `criticalThreshold` / 耗尽（`0%`）或 `5h` 冲刺满血恢复（`100%`）时单次本地提醒；按 `C` 一键复制脱敏 Markdown 审计摘要。
-- **📦 安装包瘦身 96% & 自动化双语发版说明**：VSIX 体积由 `3.94 MB` 降至 `~153 KB`，GitHub Release 与 Open VSX `Changes` 自动同步中英双语更新说明。
+- **🔮 7 天配额消耗预测（ETA）**：本地轻量维护 7 天配额历史环（`< 4 KB`），实时推算 Gemini 与 Claude 周额度是否可稳撑至重置（`预计可撑至重置 ✓`）或预计触底时间（如 `约 1.8 天后触底`，悬浮显示日均消耗率 `%/天`），驾驶舱、状态栏悬浮窗及 `C` 键报告同步呈现。
+- **📅 7 天柱图点击钻取、流式原位无闪烁更新 & 视图状态记忆**：点击 7 天柱图任意一天按当天真实活跃记录筛选会话并锁定高亮读数；流式输出期间采用单行原位 DOM 补丁（零整表重建）并共享文件系统 `stat` 快照（I/O 开销减半）；全精度、Tab、排序与筛选词通过 `vscode.setState()` 自动持久化。
+- **📄 本地 CSV / JSON 账单导出（`X`）& 状态栏点击可配置**：支持快捷键 `X`、命令 `agPrivateCockpit.exportAudit` 或账本「导出账单」离线保存脱敏 `.csv` / `.json`；新增 `agPrivateCockpit.statusBarClickAction` 自由设定状态栏点击直达大屏 / 侧边栏 / 快捷总览 / 刷新。
+- **🛡️ 严格 Nonce 纯离线 CSP、隐藏视图零重建与模块化重构**：Webview CSP 全面收紧为随机 `script-src 'nonce-...'` + `img-src data:;`（零内联 `on*=` 事件、零 `https:` 外联图像）；隐藏大屏/侧边栏切主题或改配置不再空耗重建；缓存态状态灯自动切琥珀色，新增多窗口告警去重、3 秒自适应后台大库水合、`agy` 未登录/缺失诊断条，并将 3,963 行单体 Webview 拆解为 4 个清晰模块。
 
 ---
 
 ## 📸 界面实测预览 (Visual Preview)
 
 ### 📍 1. 全主题 WCAG 自适应底部状态栏与极细进度条悬浮窗 (Status Bar HUD & Tooltip)
-> 实时解析全系内置/第三方主题与自定义配色（状态栏与悬浮窗解耦算色） · 粗细双态进度线与 7 天节奏差值 · 支持 `hideIdleSpeed` 待机自动隐藏 · SQLite 真实分步与物理微分测速 (`t/s`)
-![底部状态栏效果](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_zh.png?v=2.1.20)
+> 实时解析全系内置/第三方主题与自定义配色（状态栏与悬浮窗解耦算色） · 粗细双态进度线、7 天节奏差值与触底预测 ETA · 支持自定义点击动作与 `hideIdleSpeed`
+![底部状态栏效果](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_zh.png?v=2.2.0)
 
 ### 🛸 2. 交互式可视化配额与纯物理 Token 驾驶舱（含原生侧边栏视图）
-> Warm Precision Instrument v2 · 原生主题色派生表面 (`color-mix()`) · 12 刻度 `7D` 计时表盘与内凹 `5h` 槽 · 可交互示波流速图 · 7 天每日吞吐图 · 「按会话 | 按项目」汇总账本 · 一键复制审计报告 (`C`)
-![可视化驾驶舱](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_zh.png?v=2.1.20)
+> Warm Precision Instrument v2 · 严格 Nonce 离线 CSP · 12 刻度 `7D` 计时表盘、ETA 预测徽章与内凹 `5h` 槽 · 可点击 7 天柱图钻取 · 「按会话 | 按项目」账本 · Markdown 报告 (`C`) 与 CSV/JSON 导出
+![可视化驾驶舱](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_zh.png?v=2.2.0)
 
 ---
 
@@ -100,18 +99,18 @@ const cockpitExt = vscode.extensions.getExtension('DF-Guan.antigravity-cockpit')
 if (cockpitExt) {
     const api = cockpitExt.isActive ? cockpitExt.exports : await cockpitExt.activate();
 
-    // 1. 获取最新实时配额大盘 (Gemini & Claude 周额度 / 5h 冲刺 / 锁定态 / ISO 重置时间 / 规范化模型)
+    // 1. 获取最新实时配额大盘 (Gemini & Claude 周额度 / 5h 冲刺 / 预计触底 ETA / 锁定态 / 规范化模型)
     const quota = api.getQuotaState();
-    console.log('Gemini 5h 冲刺余量:', quota.gemini.fiveHourPercent + '%');
+    console.log('Gemini 5h 冲刺余量:', quota.gemini.fiveHourPercent + '%', 'ETA:', quota.gemini.depletionEta.textZh);
     console.log('Claude 7天周预算余量:', quota.claude.weeklyPercent + '%', '5h 锁定:', quota.claude.fiveHourDisabled);
 
-    // 2. 获取实时生成流速与本地 IPC 延迟
+    // 2. 获取实时生成流速、分步实测流速与本地真实耗时
     const speed = api.getSpeedState();
-    console.log('当前生成 TPS:', speed.currentTps, '峰值:', speed.peakTps, '本地延迟:', speed.latencyMs + 'ms');
+    console.log('当前生成 TPS:', speed.currentTps, '上步/均速:', speed.lastStepTps, '/', speed.avgStepTps, '峰值:', speed.peakTps);
 
     // 3. 获取 SQLite 精确 Token 审计、KV-Cache 命中率、7 天吞吐与仓库汇总
     const tokens = api.getTokenAnalytics();
-    console.log('活跃会话总消耗:', tokens.activeTotalFormatted, 'KV-Cache:', tokens.activeCachedPercent + '%');
+    console.log('活跃会话总消耗:', tokens.activeTotalFormatted, 'KV-Cache:', tokens.activeCachedPercent);
     console.log('上步 / 平均流速:', tokens.activeLastStepTps, '/', tokens.activeAvgStepTps);
     console.log('7 天吞吐柱数:', tokens.dailyBurn.length, '统计项目数:', tokens.workspaceSummary.length);
 
@@ -132,7 +131,8 @@ if (cockpitExt) {
 | `agPrivateCockpit.showClaude` | `true` | 是否在状态栏显示 Anthropic Claude 合作伙伴配额 |
 | `agPrivateCockpit.showTokenSpeed` | `true` | 是否在状态栏显示实时 Token 响应速率 (`t/s`) |
 | `agPrivateCockpit.hideIdleSpeed` | `false` | 待机 (`0 t/s`) 时自动隐藏速率项，开始流式生成时自动展开 |
-| `agPrivateCockpit.enableNotifications` | `true` | 额度跌破临界/耗尽或 5h 冲刺满血恢复 (`100%`) 时弹出边缘触发本地提醒 |
+| `agPrivateCockpit.enableNotifications` | `true` | 额度跌破临界/耗尽或 5h 冲刺满血恢复 (`100%`) 时弹出边缘触发本地提醒（跨窗口防重复） |
+| `agPrivateCockpit.statusBarClickAction` | `"dashboard"` | 点击状态栏项时的默认动作（`dashboard` / `sidebar` / `quickOverview` / `refresh`） |
 | `agPrivateCockpit.compactStatusBar` | `false` | 极简模式（隐藏 5h 冲刺指标，仅显示图标与周配额） |
 | `agPrivateCockpit.refreshIntervalSeconds` | `15` | 后台探测刷新周期（秒，最低 5 秒） |
 | `agPrivateCockpit.warningThreshold` | `50` | 额度告警琥珀色预警阈值（%） |
@@ -151,6 +151,7 @@ if (cockpitExt) {
 | `agPrivateCockpit.toggleLang` | 一键切换驾驶舱、侧边栏与悬浮窗中/英文（中 / EN） |
 | `agPrivateCockpit.openNativeSettings` | 直接打开插件配置页 |
 | `agPrivateCockpit.openModelsDoc` | 打开 Google Antigravity 官方模型与订阅方案文档 |
+| `agPrivateCockpit.exportAudit` | 将本地脱敏配额与会话审计账单导出为 CSV 或 JSON 文件 |
 
 ### 驾驶舱与侧边栏键盘快捷键
 
@@ -159,8 +160,9 @@ if (cockpitExt) {
 | `R` | 立即刷新实时配额 |
 | `/` | 聚焦会话 / 项目账本搜索框 |
 | `E` | 切换紧凑数值与全精度原始数值 |
-| `C` | 一键复制脱敏 Markdown 配额与仓库审计报告 |
-| `Esc` | 清空当前账本搜索筛选条件 |
+| `C` | 一键复制含 ETA 预测的脱敏 Markdown 配额与仓库审计报告 |
+| `X` | 离线导出脱敏 CSV 表格或 JSON 审计账单文件 |
+| `Esc` | 清空当前账本搜索词或日期筛选 |
 | `Enter` / `Space` | 展开或折叠当前聚焦的会话明细抽屉 |
 
 ---

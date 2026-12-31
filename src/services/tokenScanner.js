@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { getStreamingInFlightTokens, getAntigravityDataRoots, syncMeasuredStepVelocity } = require('./speedEngine');
+const { getStreamingInFlightTokens, getAntigravityDataRoots, getRecentConvDirSnapshot, syncMeasuredStepVelocity } = require('./speedEngine');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_CID_RE = /^[A-Za-z0-9._-]+$/;
@@ -552,6 +552,9 @@ const tokenAnalyticsState = {
     activeTotalFormatted: '0',
     activeTotalExact: '0',
     activeTotalNum: 0,
+    activeLastStepTps: 0,
+    activeAvgStepTps: 0,
+    hasPendingHydration: false,
 
     globalConvsCount: 0,
     globalTotalFormatted: '0',
@@ -684,12 +687,45 @@ function computeLiveTokenAnalytics() {
             : [path.join(userHome, '.gemini', 'antigravity'), path.join(userHome, '.gemini', 'antigravity-ide')].filter(r => fs.existsSync(r));
 
         const convMap = {};
+        const rootsSig = dataRoots.join('|');
+        const reusedConvSnap = typeof getRecentConvDirSnapshot === 'function' ? getRecentConvDirSnapshot(rootsSig, 1200) : null;
 
         for (const root of dataRoots) {
             const convDir = path.join(root, 'conversations');
             const brainDir = path.join(root, 'brain');
 
-            if (fs.existsSync(convDir)) {
+            if (reusedConvSnap && reusedConvSnap.has(root)) {
+                const entries = reusedConvSnap.get(root) || [];
+                const walByCid = new Map();
+                for (const e of entries) {
+                    if (e.kind === 'wal') walByCid.set(e.cid, e);
+                }
+                for (const e of entries) {
+                    if (e.kind === 'db') {
+                        if (!SAFE_CID_RE.test(e.cid)) continue;
+                        let mtime = e.mtimeMs;
+                        const w = walByCid.get(e.cid);
+                        const walSize = w ? w.size : 0;
+                        const walMtime = (w && walSize > 0) ? w.mtimeMs : 0;
+                        if (walMtime > mtime) mtime = walMtime;
+
+                        if (!convMap[e.cid]) convMap[e.cid] = { cid: e.cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
+                        const isBetterDb = !convMap[e.cid].dbPath || mtime > convMap[e.cid].mtime || e.size > convMap[e.cid].dbSize;
+                        if (isBetterDb) {
+                            convMap[e.cid].dbPath = e.p;
+                            convMap[e.cid].dbSig = `${e.mtimeMs}:${e.size}:${walSize > 0 ? walMtime : 0}:${walSize}`;
+                            convMap[e.cid].dbSize = e.size;
+                            convMap[e.cid].walSize = walSize;
+                        }
+                        if (mtime > convMap[e.cid].mtime) convMap[e.cid].mtime = mtime;
+                    } else if (e.kind === 'pb') {
+                        if (!SAFE_CID_RE.test(e.cid)) continue;
+                        if (!convMap[e.cid]) convMap[e.cid] = { cid: e.cid, dbPath: '', dbSig: '', dbSize: 0, walSize: 0, brainSize: 0, msgCount: 0, maxStep: 0, mtime: 0 };
+                        if (e.size > convMap[e.cid].dbSize) convMap[e.cid].dbSize = e.size;
+                        if (e.mtimeMs > convMap[e.cid].mtime) convMap[e.cid].mtime = e.mtimeMs;
+                    }
+                }
+            } else if (fs.existsSync(convDir)) {
                 try {
                     const files = fs.readdirSync(convDir);
                     for (const f of files) {
@@ -767,7 +803,7 @@ function computeLiveTokenAnalytics() {
         const convList = Object.values(convMap).sort((a, b) => b.mtime - a.mtime);
         const liveCidSet = new Set(convList.map(c => c.cid));
 
-        // Prune deleted conversations from in-memory caches so deletion sync is immediate and globalState never leaks
+        // Prune deleted conversations from ALL in-memory caches so deletion sync is immediate and memory never leaks
         for (const oldCid of Object.keys(sessionHighWaterMarks)) {
             if (!liveCidSet.has(oldCid)) delete sessionHighWaterMarks[oldCid];
         }
@@ -776,6 +812,13 @@ function computeLiveTokenAnalytics() {
         }
         for (const oldCid of Object.keys(dbExactCache)) {
             if (!liveCidSet.has(oldCid)) delete dbExactCache[oldCid];
+        }
+        for (const oldCid of Object.keys(sessionStepTracker)) {
+            if (!liveCidSet.has(oldCid)) delete sessionStepTracker[oldCid];
+        }
+        for (const cachedDir of brainScanCache.keys()) {
+            const cid = path.basename(cachedDir);
+            if (!liveCidSet.has(cid)) brainScanCache.delete(cachedDir);
         }
 
         if (convList.length === 0) {
@@ -837,6 +880,7 @@ function computeLiveTokenAnalytics() {
         // 2. Budgeted PK-chunked background hydration for historical DBs (< 14ms wall-clock budget per tick!)
         const hydrateStart = Date.now();
         let hydratedChunks = 0;
+        let hasPendingHydration = Boolean(activeDbTelem && !activeDbTelem.isComplete);
 
         let currentScanGlobalSum = 0;
         const liveStreamingTokens = typeof getStreamingInFlightTokens === 'function' ? getStreamingInFlightTokens() : 0;
@@ -850,6 +894,9 @@ function computeLiveTokenAnalytics() {
                 if (needsHydrate && scanInvocationCount >= 2 && hydratedChunks < 3 && (Date.now() - hydrateStart) < INACTIVE_HYDRATE_BUDGET_MS) {
                     dbTelem = readIncrementalDbTelemetry(c.cid, c.dbPath, c.dbSig, c.walSize, false);
                     hydratedChunks++;
+                }
+                if (!dbTelem || !dbTelem.isComplete || !dbTelem.hasDailyTotals || dbTelem.dbSig !== c.dbSig) {
+                    hasPendingHydration = true;
                 }
             }
 
@@ -932,6 +979,9 @@ function computeLiveTokenAnalytics() {
             const hh = d.getHours().toString().padStart(2, '0');
             const mi = d.getMinutes().toString().padStart(2, '0');
             const timeStr = `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`;
+            const dayKeys = (dbTelem && dbTelem.hasDailyTotals && dbTelem.dailyTotals && Object.keys(dbTelem.dailyTotals).length > 0)
+                ? Object.keys(dbTelem.dailyTotals).sort()
+                : [formatLocalDayKey(c.mtime)];
 
             return {
                 cid: c.cid,
@@ -941,6 +991,7 @@ function computeLiveTokenAnalytics() {
                 isActive: isTargetActive,
                 mtime: c.mtime,
                 timeStr,
+                activeDays: dayKeys,
                 msgs: sHwm.reqs || 0,
                 modelSteps: sHwm.steps || 0,
                 cacheHitPct: formatHitRatio(sHwm.cached, sHwm.in),
@@ -1034,6 +1085,9 @@ function computeLiveTokenAnalytics() {
             activeTotalFormatted: fmt(activeTotTokens),
             activeTotalExact: fmtExact(activeTotTokens),
             activeTotalNum: activeTotTokens,
+            activeLastStepTps: (activeDbTelem && activeDbTelem.lastStepTps) ? activeDbTelem.lastStepTps : 0,
+            activeAvgStepTps: (activeDbTelem && activeDbTelem.avgStepTps) ? activeDbTelem.avgStepTps : 0,
+            hasPendingHydration,
             streamingInFlight: liveStreamingTokens,
             activeDbPromptTokens: activeContextTokens,
 
@@ -1054,12 +1108,109 @@ function computeLiveTokenAnalytics() {
     }
 }
 
+function csvCell(val) {
+    const s = String(val === null || val === undefined ? '' : val);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * Build sanitized local audit payloads (CSV + JSON) with zero local filesystem paths.
+ */
+function buildAuditExportData(tokens, quota, speed) {
+    const tok = tokens || tokenAnalyticsState;
+    const qta = quota || {};
+    const spd = speed || {};
+    const exportedAt = new Date().toISOString();
+
+    const sessions = (tok.conversationsList || []).map(r => ({
+        sessionId: r.cid,
+        workspace: r.workspace || 'Unassigned',
+        active: Boolean(r.isActive),
+        exactSqlite: Boolean(r.isExact),
+        lastActivity: r.timeStr,
+        activeDays: Array.isArray(r.activeDays) ? r.activeDays : [],
+        turns: r.msgs || 0,
+        modelSteps: r.modelSteps || 0,
+        inputTokens: r.inNum || 0,
+        cachedTokens: r.cachedNum || 0,
+        cacheHitRate: r.cacheHitPct || '0%',
+        outputTokens: r.outNum || 0,
+        totalTokens: r.totalNum || 0,
+        avgStepTps: r.avgTps || 0
+    }));
+
+    const csvHeader = [
+        'SessionId', 'Workspace', 'Active', 'ExactSQLite', 'LastActivity',
+        'Turns', 'ModelSteps', 'InputTokens', 'CachedTokens', 'CacheHitRate',
+        'OutputTokens', 'TotalTokens', 'AvgStepTPS'
+    ].join(',');
+
+    const csvRows = sessions.map(s => [
+        s.sessionId, s.workspace, s.active, s.exactSqlite, s.lastActivity,
+        s.turns, s.modelSteps, s.inputTokens, s.cachedTokens, s.cacheHitRate,
+        s.outputTokens, s.totalTokens, s.avgStepTps
+    ].map(csvCell).join(','));
+
+    const csv = [csvHeader, ...csvRows].join('\n') + '\n';
+
+    const jsonObj = {
+        schema: 'antigravity-private-cockpit-audit-v1',
+        exportedAt,
+        quota: {
+            dataSource: qta.dataSource || 'unknown',
+            lastSyncTime: qta.lastSyncTime || '--:--:--',
+            gemini: qta.gemini ? {
+                unavailable: Boolean(qta.gemini.unavailable),
+                weeklyPercent: qta.gemini.weeklyPercent,
+                fiveHourPercent: qta.gemini.fiveHourPercent,
+                fiveHourDisabled: Boolean(qta.gemini.fiveHourDisabled),
+                weeklyResetIso: qta.gemini.weeklyResetIso || '',
+                depletionEta: qta.gemini.depletionEta || null
+            } : null,
+            claude: qta.claude ? {
+                unavailable: Boolean(qta.claude.unavailable),
+                weeklyPercent: qta.claude.weeklyPercent,
+                fiveHourPercent: qta.claude.fiveHourPercent,
+                fiveHourDisabled: Boolean(qta.claude.fiveHourDisabled),
+                weeklyResetIso: qta.claude.weeklyResetIso || '',
+                depletionEta: qta.claude.depletionEta || null
+            } : null
+        },
+        velocity: {
+            currentTps: spd.currentTps || 0,
+            lastStepTps: spd.lastStepTps || tok.activeLastStepTps || 0,
+            avgStepTps: spd.avgStepTps || tok.activeAvgStepTps || 0,
+            peakTps: spd.peakTps || 0,
+            latencyMs: spd.latencyMs || 0
+        },
+        summary: {
+            activeConvId: tok.activeConvId || '',
+            activeWorkspace: tok.activeWorkspace || '',
+            activeTotalTokens: tok.activeTotalNum || 0,
+            activeCachedPercent: tok.activeCachedPercent || '0%',
+            globalSessions: tok.globalConvsCount || 0,
+            globalTotalTokens: tok.globalTotalNum || 0
+        },
+        dailyBurn: Array.isArray(tok.dailyBurn) ? tok.dailyBurn : [],
+        workspaces: Array.isArray(tok.workspaceSummary) ? tok.workspaceSummary : [],
+        sessions
+    };
+
+    return {
+        csv,
+        json: JSON.stringify(jsonObj, null, 2) + '\n'
+    };
+}
+
 module.exports = {
     decodeVarint,
     parseModelStepMetadata,
     extractWorkspaceFromBlob,
+    openReadOnlySqlite,
+    readIncrementalDbTelemetry,
     computeWorkspaceSummary,
     computeDailyBurn,
+    buildAuditExportData,
     initTokenScannerStorage,
     tokenAnalyticsState,
     getTokenAnalyticsState,

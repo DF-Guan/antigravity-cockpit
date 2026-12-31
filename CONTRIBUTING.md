@@ -38,12 +38,14 @@ Thank you for your interest in contributing to **Antigravity Private Cockpit**! 
 
 ---
 
-## 🚀 Pull Request Process
+## 🚀 Pull Request & Commit Conventions
 
 1. Fork the repo and create your branch from `main`:
    ```bash
    git checkout -b feature/my-cool-feature
    ```
-2. Commit your changes following standard semantic commits (`feat:`, `fix:`, `docs:`, `chore:`).
-3. Ensure all tests pass (`npm test`).
-4. Submit a Pull Request targeting `main`.
+2. Keep commit messages concise using English Conventional Commits (`feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `<= 72` chars header):
+   - For minor optimizations, write **only the key points** (a clear subject line plus 2–4 short bullets if needed—no verbose prose).
+3. **Sync `README.md` & `README_zh.md` in the same change** whenever adding or modifying settings, commands, shortcuts, public API fields, or user-visible behavior.
+4. Ensure all tests pass (`npm test`, including `FM-19` & `FM-34` README sync checks).
+5. Submit a Pull Request targeting `main`.

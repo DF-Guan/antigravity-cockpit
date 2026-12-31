@@ -1,8 +1,8 @@
 {
   "name": "antigravity-cockpit",
   "displayName": "Antigravity Private Cockpit – 100% Offline AI Quota Monitor",
-  "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE & VS Code. Zero telemetry, real-time Gemini & Claude dual-window sync, SQLite exact token audit, native sidebar view, 7-day burn & workspace ledger, proactive alerts, and universal multi-theme HUD.",
-  "version": "2.1.20",
+  "description": "🔒 100% Offline & Private AI Quota Monitor for Antigravity IDE & VS Code. Zero telemetry, real-time Gemini & Claude sync, depletion ETA prediction, SQLite exact token audit, native sidebar, 7-day interactive burn & CSV/JSON export, and WCAG multi-theme HUD.",
+  "version": "2.2.0",
   "publisher": "DF-Guan",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -80,6 +80,12 @@
         "title": "Antigravity Private Cockpit: Official Models & Plans Documentation",
         "category": "Antigravity Cockpit",
         "icon": "$(book)"
+      },
+      {
+        "command": "agPrivateCockpit.exportAudit",
+        "title": "Antigravity Private Cockpit: Export Local Audit (CSV / JSON)",
+        "category": "Antigravity Cockpit",
+        "icon": "$(export)"
       }
     ],
     "configuration": {
@@ -150,6 +156,23 @@
           "type": "boolean",
           "default": true,
           "description": "Show edge-triggered local alerts when quota drops below critical threshold / exhausts or when a 5h sprint bucket fully restores to 100% (default: true)."
+        },
+        "agPrivateCockpit.statusBarClickAction": {
+          "type": "string",
+          "default": "dashboard",
+          "enum": [
+            "dashboard",
+            "sidebar",
+            "quickOverview",
+            "refresh"
+          ],
+          "enumDescriptions": [
+            "Open full-width Quota & Token Dashboard",
+            "Open native Activity Bar Sidebar View",
+            "Open Quick Pick Quota & Velocity Overview",
+            "Force immediate local quota refresh"
+          ],
+          "description": "Action triggered when clicking any Antigravity Private Cockpit status bar item (default: dashboard)."
         }
       }
     },

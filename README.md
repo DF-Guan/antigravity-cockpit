@@ -18,25 +18,24 @@
 
 ---
 
-## ✨ What's New (`v2.1.17` – `v2.1.20`)
+## ✨ What's New (`v2.2.0`)
 
-- **📌 Native Activity Bar Sidebar View**: Dock the full cockpit directly in the primary or secondary sidebar (`Antigravity Cockpit` container) with zero-IPC throttling when hidden.
-- **🎨 Universal Multi-Theme WCAG 2.1 Engine**: Reads your active theme JSONC (including `include` inheritance & `workbench.colorCustomizations`) to decouple Status Bar vs Tooltip palettes and derive native `color-mix()` dashboard surfaces across all 21 built-in + custom themes (fixing blue/colored status bars like `Visual Studio Light` `#007ACC` and white-on-white cards in `Light Modern`).
-- **📊 7-Day Daily Burn & Sessions | Workspaces Ledger**: Interactive 7-day daily token burn micro-histogram, segmented **Sessions | Workspaces** repository leaderboard, 1-click workspace pill filtering, and instant keyboard search (`/`).
-- **🔔 Proactive Edge Alerts & 1-Click Markdown Report (`C`)**: Optional local notifications when quota drops below `criticalThreshold` / exhausts (`0%`) or when a `5h` bucket fully restores to `100%`; press `C` to copy a sanitized Markdown audit summary.
-- **📦 96% Smaller VSIX & Automated Release Notes**: Slimmed `.vsix` package from `3.94 MB` down to `~153 KB`, with automated bilingual release notes extracted directly from `CHANGELOG.md`.
+- **🔮 Quota Depletion ETA Prediction**: Tracks a compact local 7-day quota history ring (`< 4 KB`) to estimate whether Gemini & Claude weekly pools will last until reset (`On track to reset ✓`) or when they will deplete (`~1.8d to empty`, with `%/day` burn-rate tooltips), surfaced across the Dashboard, Status Bar Tooltip, and copied Markdown reports (`C`).
+- **📅 Clickable 7-Day Burn Drill-Down, Zero-Jank Streaming & View Persistence**: Click any bar in the 7-day burn histogram to filter sessions active on that exact day (pinning the selected day readout); active streaming patches ledger rows in-place with zero DOM teardown and shares filesystem `stat` snapshots (~50% lower I/O); precision mode, active tab, sort column, and filters persist via `vscode.setState()`.
+- **📄 Local CSV / JSON Audit Export (`X`) & Configurable Status Bar Click**: Export sanitized per-session & workspace telemetry to `.csv` or `.json` offline (`X` shortcut, `agPrivateCockpit.exportAudit`, or ledger **Export** button), and customize status bar clicks via `agPrivateCockpit.statusBarClickAction` (`dashboard` / `sidebar` / `quickOverview` / `refresh`).
+- **🛡️ Strict Nonce Offline CSP, Deferred Hidden Views & Diagnostics**: Hardened Webview CSP to cryptographic `script-src 'nonce-...'` + `img-src data:;` (zero `'unsafe-inline'` scripts, zero `https:` images, zero inline `on*=` attributes), deferred hidden-tab full re-renders until visible, added amber cached-state indicator, cross-window toast deduplication, adaptive 3s background DB hydration, non-intrusive `agy` sign-in/CLI diagnostic banners, and modularized the Webview UI into 4 clean files.
 
 ---
 
 ## 📸 Visual Preview
 
 ### 📍 1. Universal Multi-Theme Status Bar HUD & Hairline-Bar Hover Tooltip
-> Auto-adapts across all built-in & custom themes (WCAG 2.1 contrast guard) · Decoupled status bar & tooltip palettes · Dual-weight hairline bars with 7-day pace delta · Optional `hideIdleSpeed` mode · Real SQLite step & differential velocity (`t/s`)
-![Status Bar Integration](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_en.png?v=2.1.20)
+> Auto-adapts across all built-in & custom themes (WCAG 2.1 contrast guard) · Decoupled status bar & tooltip palettes · Dual-weight hairline bars with 7-day pace delta & depletion ETA · Configurable click action & optional `hideIdleSpeed`
+![Status Bar Integration](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/statusbar_banner_en.png?v=2.2.0)
 
 ### 🛸 2. Interactive Quota & Physical Token Dashboard (+ Native Sidebar View)
-> Warm Precision Instrument v2 · Native theme-derived surfaces (`color-mix()`) · 12-tick `7D` chronograph dials & recessed `5h` bays · Interactive sparkline scrubber · 7-day daily burn histogram · **Sessions | Workspaces** ledger · 1-click Markdown audit report (`C`)
-![Dashboard Preview](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_en.png?v=2.1.20)
+> Warm Precision Instrument v2 · Strict nonce offline CSP · 12-tick `7D` dials, depletion ETA chips & recessed `5h` bays · Clickable 7-day burn drill-down · **Sessions | Workspaces** ledger · Markdown report (`C`) & CSV/JSON export
+![Dashboard Preview](https://raw.githubusercontent.com/DF-Guan/antigravity-cockpit/main/assets/dashboard_preview_en.png?v=2.2.0)
 
 ---
 
@@ -99,18 +98,18 @@ const cockpitExt = vscode.extensions.getExtension('DF-Guan.antigravity-cockpit')
 if (cockpitExt) {
     const api = cockpitExt.isActive ? cockpitExt.exports : await cockpitExt.activate();
 
-    // 1. Live quota state (Gemini & Claude 7d / 5h remaining, lock state, reset ISO, normalized models)
+    // 1. Live quota state (Gemini & Claude 7d / 5h remaining, depletion ETA, lock state, normalized models)
     const quota = api.getQuotaState();
-    console.log('Gemini 5h Remaining:', quota.gemini.fiveHourPercent + '%');
+    console.log('Gemini 5h Remaining:', quota.gemini.fiveHourPercent + '%', 'ETA:', quota.gemini.depletionEta.textEn);
     console.log('Claude 7d Remaining:', quota.claude.weeklyPercent + '%', '5h Locked:', quota.claude.fiveHourDisabled);
 
     // 2. Live streaming velocity, SQLite step TPS & local IPC latency
     const speed = api.getSpeedState();
-    console.log('Live TPS:', speed.currentTps, 'Peak:', speed.peakTps, 'Latency:', speed.latencyMs + 'ms');
+    console.log('Live TPS:', speed.currentTps, 'Last/Avg Step:', speed.lastStepTps, '/', speed.avgStepTps, 'Peak:', speed.peakTps);
 
     // 3. Physical SQLite token audit, KV-cache hit rate, 7-day daily burn & workspace summary
     const tokens = api.getTokenAnalytics();
-    console.log('Active Total:', tokens.activeTotalFormatted, 'KV-Cache:', tokens.activeCachedPercent + '%');
+    console.log('Active Total:', tokens.activeTotalFormatted, 'KV-Cache:', tokens.activeCachedPercent);
     console.log('Last / Avg Step TPS:', tokens.activeLastStepTps, '/', tokens.activeAvgStepTps);
     console.log('7-Day Burn Points:', tokens.dailyBurn.length, 'Workspaces:', tokens.workspaceSummary.length);
 
@@ -131,7 +130,8 @@ Customize the extension in Antigravity IDE / VS Code Settings (`agPrivateCockpit
 | `agPrivateCockpit.showClaude` | `true` | Show Anthropic Claude partner quota on status bar |
 | `agPrivateCockpit.showTokenSpeed` | `true` | Show real-time Token generation velocity (`t/s`) |
 | `agPrivateCockpit.hideIdleSpeed` | `false` | Auto-hide speed indicator when idle (`0 t/s`) and reveal while streaming |
-| `agPrivateCockpit.enableNotifications` | `true` | Edge-triggered local alerts on critical/exhausted drops and 5h 100% recovery |
+| `agPrivateCockpit.enableNotifications` | `true` | Edge-triggered local alerts on critical/exhausted drops and 5h 100% recovery (deduplicated across IDE windows) |
+| `agPrivateCockpit.statusBarClickAction` | `"dashboard"` | Action on clicking any status bar item (`dashboard` / `sidebar` / `quickOverview` / `refresh`) |
 | `agPrivateCockpit.compactStatusBar` | `false` | Compact mode (hide 5h sprint indicator; show weekly quota only) |
 | `agPrivateCockpit.refreshIntervalSeconds` | `15` | Background polling interval in seconds (minimum 5s) |
 | `agPrivateCockpit.warningThreshold` | `50` | Amber warning threshold percentage (%) |
@@ -150,6 +150,7 @@ Customize the extension in Antigravity IDE / VS Code Settings (`agPrivateCockpit
 | `agPrivateCockpit.toggleLang` | Toggle dashboard, sidebar & tooltip language (中 / EN) |
 | `agPrivateCockpit.openNativeSettings` | Open extension settings directly |
 | `agPrivateCockpit.openModelsDoc` | Open Google Antigravity official models & plans documentation |
+| `agPrivateCockpit.exportAudit` | Export sanitized local quota & session audit ledger to CSV or JSON |
 
 ### Dashboard & Sidebar Keyboard Shortcuts
 
@@ -158,8 +159,9 @@ Customize the extension in Antigravity IDE / VS Code Settings (`agPrivateCockpit
 | `R` | Refresh live quota immediately |
 | `/` | Focus the Sessions / Workspaces search filter |
 | `E` | Toggle compact vs exact raw token numbers |
-| `C` | Copy sanitized Markdown quota & workspace audit report to clipboard |
-| `Esc` | Clear active ledger search filter |
+| `C` | Copy sanitized Markdown quota (with ETA) & workspace audit report to clipboard |
+| `X` | Export sanitized local audit ledger to CSV or JSON file |
+| `Esc` | Clear active ledger search or day filter |
 | `Enter` / `Space` | Expand or collapse the focused session row |
 
 ---

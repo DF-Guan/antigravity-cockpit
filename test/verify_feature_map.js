@@ -294,11 +294,18 @@ try {
     const readmeZh = fs.readFileSync(path.join(projectRoot, 'README_zh.md'), 'utf8');
     const allConfigKeys = Object.keys((pkg.contributes && pkg.contributes.configuration && pkg.contributes.configuration.properties) || {});
     const allCommandIds = ((pkg.contributes && pkg.contributes.commands) || []).map(c => c.command);
-    const missingInEn = [...allConfigKeys, ...allCommandIds].filter(k => !readmeEn.includes(k));
-    const missingInZh = [...allConfigKeys, ...allCommandIds].filter(k => !readmeZh.includes(k));
+    const requiredReadmeTokens = [
+        ...allConfigKeys,
+        ...allCommandIds,
+        `v${pkg.version}`,
+        '| `R` |', '| `/` |', '| `E` |', '| `C` |', '| `X` |',
+        'depletionEta', 'activeLastStepTps', 'dailyBurn', 'workspaceSummary'
+    ];
+    const missingInEn = requiredReadmeTokens.filter(k => !readmeEn.includes(k));
+    const missingInZh = requiredReadmeTokens.filter(k => !readmeZh.includes(k));
     assert(
         missingInEn.length === 0 && missingInZh.length === 0,
-        "FM-19 [Feature 7]: README & package.json Full Config/Command Sync",
+        "FM-19 [Feature 7]: README & package.json Full Config/Command/Shortcut/API/Version Sync",
         `Missing in README.md: [${missingInEn.join(', ')}]; Missing in README_zh.md: [${missingInZh.join(', ')}]`
     );
 
@@ -500,21 +507,38 @@ try {
         `escapedWs=${escapedWs}, extractedWs=${extractedWs}`
     );
 
-    // FM-27: Webview single-quote & `data-cid` DOM injection guard + embedded <script> syntax verification
+    // FM-27: Strict Nonce CSP (zero https: img-src, zero inline on*= handlers), data-cid XSS guard & script syntax verification
     const injTokens = Object.assign({}, tokenScanner.tokenAnalyticsState, {
         activeConvId: "safe'id",
         conversationsList: [
-            { cid: "bad'cid\"<script>", cidShort: 'badcid...', workspace: "ws'test", isActive: true, timeStr: '2026-12-25 09:00', msgs: 1, outFormatted: '1K', outExact: '1,000', totalFormatted: '2K', totalExact: '2,000', totalNum: 2000, sharePct: 100 }
+            { cid: "bad'cid\"<script>", cidShort: 'badcid...', workspace: "ws'test</script>", isActive: true, timeStr: '2026-12-25 09:00', activeDays: ['2026-12-25'], msgs: 1, outFormatted: '1K', outExact: '1,000', totalFormatted: '2K', totalExact: '2,000', totalNum: 2000, sharePct: 100 }
         ]
     });
     const injHtml = dashboard.renderDashboardHtml({}, freePlanState, speedEngine.liveSpeedState, injTokens, 'en');
     let embeddedScriptValid = false;
     let embeddedScriptErr = '';
+    let cspStrictOk = true;
+    let zeroInlineEventsOk = true;
     try {
         for (const h of [htmlZh, htmlEn, injHtml]) {
-            const sm = h.match(/<script>([\s\S]*?)<\/script>/);
-            if (!sm) throw new Error('Missing <script> block');
-            new Function(sm[1]);
+            const cspMatch = h.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+            if (!cspMatch) throw new Error('Missing CSP meta');
+            const csp = cspMatch[1];
+            if (!/script-src 'nonce-[A-Za-z0-9+/=_-]+'/.test(csp) || csp.includes("script-src 'unsafe-inline'") || !csp.includes('img-src data:;') || csp.includes('https:')) {
+                cspStrictOk = false;
+            }
+            const htmlNoScript = h.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
+            if (/\son(?:click|keydown|keyup|input|change|mouse\w+|submit|focus|blur)\s*=/i.test(htmlNoScript)) {
+                zeroInlineEventsOk = false;
+            }
+            const scriptRe = /<script(?:\s+nonce="[A-Za-z0-9+/=_-]+")?>([\s\S]*?)<\/script>/g;
+            let sm;
+            let scriptCount = 0;
+            while ((sm = scriptRe.exec(h)) !== null) {
+                scriptCount++;
+                new Function(sm[1]);
+            }
+            if (scriptCount < 2) throw new Error('Expected nonce boot + client <script> blocks');
         }
         embeddedScriptValid = true;
     } catch (se) {
@@ -522,11 +546,13 @@ try {
     }
     assert(
         embeddedScriptValid &&
+        cspStrictOk &&
+        zeroInlineEventsOk &&
         !injHtml.includes("onclick=\"copyCid('") &&
         injHtml.includes('data-cid="bad&#39;cid&quot;&lt;script&gt;"') &&
         !injHtml.includes('<script></div>'),
-        "FM-27 [Feature 7]: Webview Single-Quote Escaping, data-cid Binding & Embedded Script Syntax Guard",
-        `embeddedScriptValid=${embeddedScriptValid}, err=${embeddedScriptErr}`
+        "FM-27 [Feature 7]: Strict Nonce Offline CSP, Zero Inline Events & Embedded Script Syntax Guard",
+        `embeddedScriptValid=${embeddedScriptValid}, cspStrictOk=${cspStrictOk}, zeroInlineEventsOk=${zeroInlineEventsOk}, err=${embeddedScriptErr}`
     );
 
     // FM-28: Deterministic 24-hour HH:mm:ss clock format & authentic protobuf timestamp extraction
@@ -571,13 +597,16 @@ try {
         `velParsed=${JSON.stringify(velParsed)}`
     );
 
-    // FM-30: Webview background visibility gating (zero wasted postMessage IPC while tab hidden)
+    // FM-30: Webview background visibility gating (defers BOTH live postMessage AND forceFullRender HTML rebuilds while hidden)
     let postedMessages = 0;
+    let htmlWriteCount = 0;
     let viewStateCb = null;
     const fakePanel = {
         visible: false,
         webview: {
-            html: '',
+            _html: '',
+            get html() { return this._html; },
+            set html(v) { this._html = v; htmlWriteCount++; },
             onDidReceiveMessage: () => ({ dispose: () => {} }),
             postMessage: () => { postedMessages++; }
         },
@@ -588,16 +617,27 @@ try {
     const origCreatePanel = vscodeMock.window.createWebviewPanel;
     vscodeMock.window.createWebviewPanel = () => fakePanel;
     dashboard.showDashboard({ subscriptions: [], extensionUri: {} }, freePlanState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en', () => {});
+    const initialHtmlWrites = htmlWriteCount;
     dashboard.updateDashboardIfOpen(freePlanState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en', false);
     const postedWhileHidden = postedMessages;
     fakePanel.visible = true;
     if (viewStateCb) viewStateCb({ webviewPanel: fakePanel });
     const postedAfterVisible = postedMessages;
+    // Now hide again and verify forceFullRender: true is ALSO deferred until visible
+    fakePanel.visible = false;
+    dashboard.updateDashboardIfOpen(freePlanState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'zh', true);
+    const htmlWritesWhileHiddenForce = htmlWriteCount - initialHtmlWrites;
+    fakePanel.visible = true;
+    if (viewStateCb) viewStateCb({ webviewPanel: fakePanel });
+    const htmlWritesAfterVisibleForce = htmlWriteCount - initialHtmlWrites;
     vscodeMock.window.createWebviewPanel = origCreatePanel;
     assert(
-        postedWhileHidden === 0 && postedAfterVisible === 1,
-        "FM-30 [Feature 7]: Background Webview Visibility IPC Gating & Instant Resume Flush",
-        `postedWhileHidden=${postedWhileHidden}, postedAfterVisible=${postedAfterVisible}`
+        postedWhileHidden === 0 &&
+        postedAfterVisible === 1 &&
+        htmlWritesWhileHiddenForce === 0 &&
+        htmlWritesAfterVisibleForce === 1,
+        "FM-30 [Feature 7]: Background Webview Visibility IPC & Deferred Full-Render Gating",
+        `postedHidden=${postedWhileHidden}, postedVis=${postedAfterVisible}, htmlHiddenForce=${htmlWritesWhileHiddenForce}, htmlVisForce=${htmlWritesAfterVisibleForce}`
     );
 
     // FM-31: Multi-theme Status Bar & Tooltip decoupling + WCAG contrast guard across colored/light/dark themes
@@ -740,6 +780,135 @@ try {
         "FM-34 [Feature 7]: Open VSX Absolute Links, Preview Image Cache-Buster & Automated Release Notes",
         `brokenRelLinks=[${brokenRelLinks.join(',')}], staleImgUrls=[${staleImgUrls.join(',')}]`
     );
+
+    // FM-35: Quota Depletion ETA Prediction, Public API Field Parity & Sanitized CSV/JSON Audit Export
+    const etaNow = Date.now();
+    const resetIn5d = new Date(etaNow + 5 * 24 * 3600 * 1000).toISOString();
+    const histFast = [
+        { ts: etaNow - 10 * 3600 * 1000, gW: 80, cW: 90 },
+        { ts: etaNow - 5 * 3600 * 1000, gW: 60, cW: 89 },
+        { ts: etaNow, gW: 40, cW: 88 }
+    ];
+    // 40% dropped over 10h = 4%/h -> remaining 40% depletes in 10.0h (< 120h reset)
+    const etaDepleting = quotaService.computeQuotaDepletionEta({ unavailable: false, weeklyPercent: 40, weeklyResetIso: resetIn5d }, histFast, 'gW', etaNow);
+    // 60% remaining with 12h left and slow 1%/h burn -> safe until reset
+    const resetIn12h = new Date(etaNow + 12 * 3600 * 1000).toISOString();
+    const histSlow = [
+        { ts: etaNow - 10 * 3600 * 1000, gW: 70, cW: 70 },
+        { ts: etaNow, gW: 60, cW: 60 }
+    ];
+    const etaSafe = quotaService.computeQuotaDepletionEta({ unavailable: false, weeklyPercent: 60, weeklyResetIso: resetIn12h }, histSlow, 'gW', etaNow);
+    const etaUnavail = quotaService.computeQuotaDepletionEta({ unavailable: true, weeklyPercent: null }, histFast, 'cW', etaNow);
+    const auditOut = tokenScanner.buildAuditExportData(tokenScanner.tokenAnalyticsState, quotaService.liveQuotaState, speedEngine.liveSpeedState);
+    const auditJson = JSON.parse(auditOut.json);
+    assert(
+        etaDepleting.status === 'depleting' && etaDepleting.etaHours === 10 && etaDepleting.burnPerDay === 96 &&
+        etaSafe.status === 'safe' &&
+        etaUnavail.status === 'none' &&
+        typeof speedEngine.getRecentConvDirSnapshot === 'function' &&
+        typeof tokenScanner.tokenAnalyticsState.activeLastStepTps === 'number' &&
+        typeof tokenScanner.tokenAnalyticsState.activeAvgStepTps === 'number' &&
+        typeof tokenScanner.tokenAnalyticsState.hasPendingHydration === 'boolean' &&
+        auditOut.csv.startsWith('SessionId,Workspace,Active,ExactSQLite,LastActivity,') &&
+        auditJson.schema === 'antigravity-private-cockpit-audit-v1' &&
+        !auditOut.json.includes('C:\\Users\\ONDA') && !auditOut.csv.includes('C:\\Users\\ONDA'),
+        "FM-35 [Feature 7]: Quota Depletion ETA, Public API Field Parity & Sanitized CSV/JSON Audit Export",
+        `etaDep=${JSON.stringify(etaDepleting)}, etaSafe=${JSON.stringify(etaSafe)}, schema=${auditJson.schema}`
+    );
+
+    // FM-36: Cross-window alert deduplication, configurable statusBarClickAction & diagnostic banner
+    const sharedStore = new Map();
+    const mockSharedState = {
+        get: (k, d) => (sharedStore.has(k) ? sharedStore.get(k) : d),
+        update: (k, v) => { sharedStore.set(k, v); }
+    };
+    alertService.resetAlertTracker(true);
+    alertService.initAlertServiceStorage(mockSharedState);
+    alertService.evaluateQuotaAlerts(baseLive, 'en');
+    const win1Events = alertService.evaluateQuotaAlerts({
+        isLive: true,
+        gemini: { unavailable: false, weeklyPercent: 75, fiveHourPercent: 100, fiveHourDisabled: false, weeklyResetTimeEn: 'in 4d', fiveHourResetTimeEn: 'Full' },
+        claude: { unavailable: false, weeklyPercent: 0, fiveHourPercent: 0, fiveHourDisabled: true, weeklyResetTimeEn: 'in 20h', fiveHourResetTimeEn: 'Locked' }
+    }, 'en');
+    // Simulate a second IDE window encountering the same transition immediately
+    alertService.resetAlertTracker(false);
+    alertService.evaluateQuotaAlerts(baseLive, 'en');
+    const win2Events = alertService.evaluateQuotaAlerts({
+        isLive: true,
+        gemini: { unavailable: false, weeklyPercent: 75, fiveHourPercent: 100, fiveHourDisabled: false, weeklyResetTimeEn: 'in 4d', fiveHourResetTimeEn: 'Full' },
+        claude: { unavailable: false, weeklyPercent: 0, fiveHourPercent: 0, fiveHourDisabled: true, weeklyResetTimeEn: 'in 20h', fiveHourResetTimeEn: 'Locked' }
+    }, 'en');
+    alertService.resetAlertTracker(true);
+
+    const origCfgForClick = vscodeMock.workspace.getConfiguration;
+    vscodeMock.workspace.getConfiguration = () => ({ get: (k, d) => (k === 'statusBarClickAction' ? 'sidebar' : d) });
+    const sidebarClickCmd = statusBar.resolveStatusBarClickCommand('agPrivateCockpit.openDashboard');
+    vscodeMock.workspace.getConfiguration = origCfgForClick;
+
+    const diagState = Object.assign({}, freePlanState, { isLive: false, diagnosticCode: 'not-signed-in' });
+    const diagHtml = dashboard.renderDashboardHtml({}, diagState, speedEngine.liveSpeedState, tokenScanner.tokenAnalyticsState, 'en');
+    assert(
+        win1Events.length === 2 &&
+        win2Events.length === 0 &&
+        sidebarClickCmd === 'workbench.view.extension.agPrivateCockpitContainer' &&
+        diagHtml.includes('id="diagBanner"') &&
+        diagHtml.includes('not signed in') &&
+        diagHtml.includes('id="gEtaChip"') &&
+        diagHtml.includes('id="dayFilterChip"') &&
+        diagHtml.includes('id="exportFileBtn"'),
+        "FM-36 [Feature 7]: Cross-Window Alert Dedupe, StatusBar Click Action & Diagnostic/ETA UI Hooks",
+        `win1=${win1Events.length}, win2=${win2Events.length}, clickCmd=${sidebarClickCmd}`
+    );
+
+    // FM-37: Real `node:sqlite` End-to-End Integration Test (Node >= 22)
+    let SqliteDb = null;
+    try { SqliteDb = require('node:sqlite').DatabaseSync; } catch (_) { SqliteDb = null; }
+    if (SqliteDb) {
+        const os = require('os');
+        const tmpDb = path.join(os.tmpdir(), `cockpit_fm37_${Date.now()}_${process.pid}.db`);
+        try {
+            const db = new SqliteDb(tmpDb);
+            db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);');
+            db.exec('CREATE TABLE trajectory_metadata_blob (data BLOB);');
+            // Build step 15 metadata: f6=1798500000s, f7=1798500010s (10s), f9={f2:500 fresh, f3:1500 out, f5:9500 cached, f9:300 thought}
+            const tStartSec = Math.floor(Date.now() / 1000) - 60;
+            const f6 = [0x08, ...encodeVarint(tStartSec)];
+            const f7 = [0x08, ...encodeVarint(tStartSec + 10)];
+            const f9 = [
+                ...encodeVarint(2 * 8 + 0), ...encodeVarint(500),
+                ...encodeVarint(3 * 8 + 0), ...encodeVarint(1500),
+                ...encodeVarint(5 * 8 + 0), ...encodeVarint(9500),
+                ...encodeVarint(9 * 8 + 0), ...encodeVarint(300)
+            ];
+            const meta15 = Buffer.from([...wrapField(6, f6), ...wrapField(7, f7), ...wrapField(9, f9)]);
+            const meta14 = Buffer.from([...wrapField(1, f6)]);
+            db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?);').run(1, 14, meta14);
+            db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?);').run(2, 15, meta15);
+            db.prepare('INSERT INTO trajectory_metadata_blob (data) VALUES (?);').run(Buffer.from('file:///d:/work/demo-repo'));
+            db.close();
+
+            const st = fs.statSync(tmpDb);
+            const telem = tokenScanner.readIncrementalDbTelemetry('fm37-test-cid', tmpDb, `${st.mtimeMs}:${st.size}:0:0`, 0, true);
+            assert(
+                telem && telem.isComplete === true &&
+                telem.userTurns === 1 && telem.modelSteps === 1 &&
+                telem.sumFresh === 500 && telem.sumCached === 9500 && telem.sumIn === 10000 &&
+                telem.sumOut === 1500 && telem.sumThought === 300 &&
+                telem.lastStepTps === 150 && telem.avgStepTps === 150 &&
+                telem.workspace === 'demo-repo' &&
+                telem.hasDailyTotals === true &&
+                Object.keys(telem.dailyTotals || {}).length === 1,
+                "FM-37 [Feature 7]: Real node:sqlite End-to-End ?immutable=1 Protobuf Audit & Daily Burn",
+                `telem=${JSON.stringify(telem)}`
+            );
+        } finally {
+            for (const p of [tmpDb, tmpDb + '-wal', tmpDb + '-shm']) {
+                try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (_) { /* cleanup */ }
+            }
+        }
+    } else {
+        assert(true, "FM-37 [Feature 7]: Real node:sqlite Integration Test (Skipped cleanly on Node < 22)", "");
+    }
 } catch (e) {
     assert(false, "FM-10..30 [Feature 7]: v2.1.17 Regression Invariants", e.message);
 }

@@ -18,6 +18,17 @@ function getThemePalette() {
     return getTooltipPalette();
 }
 
+function resolveStatusBarClickCommand(fallbackCmd) {
+    try {
+        const cfg = vscode.workspace.getConfiguration('agPrivateCockpit');
+        const action = cfg.get('statusBarClickAction', 'dashboard');
+        if (action === 'sidebar') return 'workbench.view.extension.agPrivateCockpitContainer';
+        if (action === 'quickOverview') return 'agPrivateCockpit.quickOverview';
+        if (action === 'refresh') return 'agPrivateCockpit.refresh';
+    } catch (_) { /* Explicit safe fallback */ }
+    return fallbackCmd || 'agPrivateCockpit.openDashboard';
+}
+
 function initStatusBarItems(context, onClickCommand) {
     sbGIcon    = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10000);
     sbGWeekVal = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 9999);
@@ -31,9 +42,10 @@ function initStatusBarItems(context, onClickCommand) {
     sbSpeedVal  = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 9993);
 
     lastRenderSignature = '';
+    const resolvedCmd = resolveStatusBarClickCommand(onClickCommand);
     const allItems = [sbGIcon, sbGWeekVal, sbG5h, sbCIcon, sbCWeekVal, sbC5h, sbSpeedIcon, sbSpeedVal];
     allItems.forEach(item => {
-        item.command = onClickCommand || 'agPrivateCockpit.openDashboard';
+        item.command = resolvedCmd;
         context.subscriptions.push(item);
     });
 }
@@ -218,8 +230,17 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
             ? `&nbsp;&nbsp;<span style="color:${pal.crit};">● ${isZh ? '已耗尽' : 'Exhausted'}</span>`
             : '');
 
-    const gWPace = formatTooltipPaceDelta(gW, gPool.weeklyTimeRemPct, critPct, pal, gUnavail);
-    const cWPace = formatTooltipPaceDelta(cW, cPool.weeklyTimeRemPct, critPct, pal, cUnavail);
+    const formatTooltipEta = (pool, isUnavail) => {
+        const eta = (!isUnavail && pool && pool.depletionEta) ? pool.depletionEta : null;
+        if (!eta || eta.status !== 'depleting') return '';
+        const txt = isZh ? eta.textZh : eta.textEn;
+        if (!txt) return '';
+        const col = (eta.etaHours !== null && eta.etaHours < 24) ? pal.crit : pal.warn;
+        return `&nbsp;<span style="color:${pal.muted};">·</span>&nbsp;<span style="color:${col};">${escapeTooltipInlineText(txt)}</span>`;
+    };
+
+    const gWPace = formatTooltipPaceDelta(gW, gPool.weeklyTimeRemPct, critPct, pal, gUnavail) + formatTooltipEta(gPool, gUnavail);
+    const cWPace = formatTooltipPaceDelta(cW, cPool.weeklyTimeRemPct, critPct, pal, cUnavail) + formatTooltipEta(cPool, cUnavail);
 
     // Header
     tip.appendMarkdown(
@@ -227,6 +248,15 @@ function buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalytic
         `<span style="color:${syncColor};">● ${syncText}</span>` +
         `<span style="color:${pal.muted};">&nbsp;·&nbsp;${liveQuotaState.lastSyncTime}</span>\n\n`
     );
+
+    if (!liveQuotaState.isLive && liveQuotaState.diagnosticCode && liveQuotaState.diagnosticCode !== 'ok') {
+        const diagMsg = liveQuotaState.diagnosticCode === 'not-signed-in'
+            ? (isZh ? 'agy CLI 未登录，当前显示缓存数据' : 'agy CLI not signed in — showing cached data')
+            : (liveQuotaState.diagnosticCode === 'agy-not-found'
+                ? (isZh ? '未检测到本地 agy CLI / Language Server' : 'Local agy CLI / Language Server not detected')
+                : (isZh ? '本地同步暂不可用，显示上次缓存' : 'Local sync unavailable — showing cached data'));
+        tip.appendMarkdown(`<span style="color:${pal.warn};">$(warning) ${diagMsg}</span>\n\n`);
+    }
 
     tip.appendMarkdown(`---\n\n`);
 
@@ -338,6 +368,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
     const showSpeed  = cfg.get('showTokenSpeed', true);
     const hideIdleSpd = cfg.get('hideIdleSpeed', false);
     const compact    = cfg.get('compactStatusBar', false);
+    const clickCmd   = resolveStatusBarClickCommand('agPrivateCockpit.openDashboard');
     const warnPct    = cfg.get('warningThreshold', 50);
     const critPct    = cfg.get('criticalThreshold', 20);
     const themeCtx   = resolveActiveThemeContext();
@@ -355,10 +386,12 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
     // ⚡ Dirty-check signature: eliminates redundant StatusBar IPC broadcasts every 1.5s when idle
     const sig = [
-        lang, pal.mode, pal.bgHex, tipPal.mode, tipPal.bgHex, showGemini, showClaude, showSpeed, hideIdleSpd, compact, warnPct, critPct,
-        liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.dataSource, liveQuotaState.lastSyncTime,
+        lang, pal.mode, pal.bgHex, tipPal.mode, tipPal.bgHex, showGemini, showClaude, showSpeed, hideIdleSpd, compact, clickCmd, warnPct, critPct,
+        liveQuotaState.isLive, liveQuotaState.isLoading, liveQuotaState.dataSource, liveQuotaState.diagnosticCode, liveQuotaState.lastSyncTime,
         gW, g5, g5Locked, gUnavail, cW, c5, c5Locked, cUnavail,
         liveQuotaState.gemini.weeklyTimeRemPct, liveQuotaState.claude.weeklyTimeRemPct,
+        liveQuotaState.gemini.depletionEta && liveQuotaState.gemini.depletionEta.textEn,
+        liveQuotaState.claude.depletionEta && liveQuotaState.claude.depletionEta.textEn,
         liveQuotaState.gemini.weeklyResetTimeZh, liveQuotaState.gemini.fiveHourResetTimeZh,
         liveQuotaState.claude.weeklyResetTimeZh, liveQuotaState.claude.fiveHourResetTimeZh,
         liveSpeedState.isStreaming, liveSpeedState.currentTps, liveSpeedState.lastStepTps, liveSpeedState.peakTps, liveSpeedState.latencyMs,
@@ -369,6 +402,10 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
     if (!force && sig === lastRenderSignature) return;
     lastRenderSignature = sig;
+
+    [sbGIcon, sbGWeekVal, sbG5h, sbCIcon, sbCWeekVal, sbC5h, sbSpeedIcon, sbSpeedVal].forEach(it => {
+        it.command = clickCmd;
+    });
 
     const tip = buildUnifiedTooltip(lang, liveQuotaState, liveSpeedState, tokenAnalyticsState);
 
@@ -470,6 +507,7 @@ function renderStatusBar(lang, liveQuotaState, liveSpeedState, tokenAnalyticsSta
 
 module.exports = {
     initStatusBarItems,
+    resolveStatusBarClickCommand,
     renderStatusBar,
     buildUnifiedTooltip,
     escapeTooltipInlineText,

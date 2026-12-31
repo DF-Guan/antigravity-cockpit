@@ -4,9 +4,162 @@ const https = require('https');
 const { exec, execFile } = require('child_process');
 const { formatTime, formatClockHms, computeCountdownFromIso, formatLocalResetClock } = require('../utils/i18n');
 
-const MODEL_SCHEMA_VERSION = 2119;
+const MODEL_SCHEMA_VERSION = 2200;
 const WEEK_WINDOW_MS = 7 * 24 * 3600 * 1000;
 const FIVE_HOUR_WINDOW_MS = 5 * 3600 * 1000;
+const QUOTA_HISTORY_MAX_POINTS = 168;
+const QUOTA_HISTORY_MIN_INTERVAL_MS = 30 * 60 * 1000;
+
+let persistentQuotaStorage = null;
+let quotaHistory = [];
+
+function initQuotaServiceStorage(globalState) {
+    persistentQuotaStorage = globalState || null;
+    if (persistentQuotaStorage && typeof persistentQuotaStorage.get === 'function') {
+        try {
+            const saved = persistentQuotaStorage.get('agPrivateCockpit.quotaHistoryV1', []);
+            if (Array.isArray(saved)) {
+                const cutoff = Date.now() - WEEK_WINDOW_MS;
+                quotaHistory = saved
+                    .filter(p => p && typeof p.ts === 'number' && p.ts >= cutoff)
+                    .slice(-QUOTA_HISTORY_MAX_POINTS);
+            }
+        } catch (_) { /* Explicit safe fallback */ }
+    }
+}
+
+function getQuotaHistory() {
+    return quotaHistory;
+}
+
+function recordQuotaHistorySample(gWeekly, cWeekly, nowMs = Date.now()) {
+    const gW = (typeof gWeekly === 'number' && !isNaN(gWeekly)) ? gWeekly : null;
+    const cW = (typeof cWeekly === 'number' && !isNaN(cWeekly)) ? cWeekly : null;
+    if (gW === null && cW === null) return;
+
+    const cutoff = nowMs - WEEK_WINDOW_MS;
+    if (quotaHistory.length > 0 && quotaHistory[0].ts < cutoff) {
+        quotaHistory = quotaHistory.filter(p => p && p.ts >= cutoff);
+    }
+
+    const last = quotaHistory[quotaHistory.length - 1];
+    const significantDrop = last && (
+        (gW !== null && last.gW !== null && Math.abs(gW - last.gW) >= 2) ||
+        (cW !== null && last.cW !== null && Math.abs(cW - last.cW) >= 2)
+    );
+    if (!last || (nowMs - last.ts) >= QUOTA_HISTORY_MIN_INTERVAL_MS || significantDrop) {
+        quotaHistory.push({ ts: nowMs, gW, cW });
+        if (quotaHistory.length > QUOTA_HISTORY_MAX_POINTS) {
+            quotaHistory = quotaHistory.slice(-QUOTA_HISTORY_MAX_POINTS);
+        }
+        if (persistentQuotaStorage && typeof persistentQuotaStorage.update === 'function') {
+            try {
+                persistentQuotaStorage.update('agPrivateCockpit.quotaHistoryV1', quotaHistory);
+            } catch (_) { /* Explicit safe fallback */ }
+        }
+    }
+}
+
+function formatEtaDuration(etaHours) {
+    if (etaHours < 1) {
+        const mins = Math.max(15, Math.round(etaHours * 60));
+        return { zh: `约 ${mins} 分钟后触底`, en: `~${mins}m to empty` };
+    }
+    if (etaHours < 24) {
+        const h = etaHours >= 10 ? Math.round(etaHours) : Number(etaHours.toFixed(1));
+        return { zh: `约 ${h} 小时后触底`, en: `~${h}h to empty` };
+    }
+    const d = Number((etaHours / 24).toFixed(1));
+    return { zh: `约 ${d} 天后触底`, en: `~${d}d to empty` };
+}
+
+/**
+ * Predicts whether the weekly quota pool is on track to last until its reset or when it will deplete.
+ * Uses observed local history slope when available (>= 2h span & >= 3% drop in current cycle),
+ * gracefully falling back to cycle-average burn rate when reset ISO is present.
+ */
+function computeQuotaDepletionEta(pool, historyArr = quotaHistory, fieldKey = 'gW', nowMs = Date.now()) {
+    const empty = { status: 'none', etaHours: null, burnPerDay: null, textZh: '', textEn: '' };
+    if (!pool || pool.unavailable) return empty;
+    const curPct = typeof pool.weeklyPercent === 'number' ? pool.weeklyPercent : null;
+    if (curPct === null || curPct <= 0 || curPct >= 100) return empty;
+
+    let timeRemHours = null;
+    let cycleStartMs = 0;
+    if (pool.weeklyResetIso) {
+        const resetMs = new Date(pool.weeklyResetIso).getTime();
+        if (!isNaN(resetMs) && resetMs > nowMs) {
+            timeRemHours = (resetMs - nowMs) / 3600000;
+            cycleStartMs = resetMs - WEEK_WINDOW_MS;
+        }
+    }
+
+    let burnPerHour = 0;
+
+    // 1. Observed history slope inside current reset cycle (prefer up to last 48h window)
+    if (Array.isArray(historyArr) && historyArr.length >= 2) {
+        const validPts = historyArr.filter(p =>
+            p && typeof p.ts === 'number' && p.ts <= nowMs &&
+            (cycleStartMs === 0 || p.ts >= cycleStartMs) &&
+            typeof p[fieldKey] === 'number'
+        );
+        if (validPts.length >= 2) {
+            // Find earliest monotonic point without a reset jump (> +15% upward jump means previous cycle)
+            let anchor = validPts[validPts.length - 1];
+            const lookbackCutoff = nowMs - 48 * 3600000;
+            for (let i = validPts.length - 2; i >= 0; i--) {
+                const pt = validPts[i];
+                if (pt[fieldKey] + 15 < anchor[fieldKey]) break;
+                anchor = pt;
+                if (pt.ts <= lookbackCutoff) break;
+            }
+            const spanHours = (nowMs - anchor.ts) / 3600000;
+            const dropPct = anchor[fieldKey] - curPct;
+            if (spanHours >= 2 && dropPct >= 3) {
+                burnPerHour = dropPct / spanHours;
+            }
+        }
+    }
+
+    // 2. Cycle-average fallback if history doesn't yet span >= 2h
+    if (burnPerHour <= 0 && cycleStartMs > 0) {
+        const elapsedHours = (nowMs - cycleStartMs) / 3600000;
+        const usedPct = 100 - curPct;
+        if (elapsedHours >= 4 && usedPct >= 5) {
+            burnPerHour = usedPct / elapsedHours;
+        }
+    }
+
+    if (burnPerHour <= 0) return empty;
+
+    const etaHours = curPct / burnPerHour;
+    if (!Number.isFinite(etaHours) || etaHours <= 0) return empty;
+    const burnPerDay = Number((burnPerHour * 24).toFixed(1));
+
+    if (timeRemHours !== null && etaHours >= timeRemHours * 1.05) {
+        if (curPct >= 88) return empty;
+        return {
+            status: 'safe',
+            etaHours: Number(etaHours.toFixed(1)),
+            burnPerDay,
+            textZh: '预计可撑至重置 ✓',
+            textEn: 'On track to reset ✓'
+        };
+    }
+
+    if (timeRemHours === null || etaHours < timeRemHours) {
+        const fmt = formatEtaDuration(etaHours);
+        return {
+            status: 'depleting',
+            etaHours: Number(etaHours.toFixed(1)),
+            burnPerDay,
+            textZh: fmt.zh,
+            textEn: fmt.en
+        };
+    }
+
+    return empty;
+}
 
 const DEFAULT_GEMINI_MODELS = [
     'Gemini Neon',
@@ -48,6 +201,8 @@ const liveQuotaState = {
     isLive: false,
     isLoading: true,
     dataSource: 'initializing',
+    diagnosticCode: 'ok',
+    diagnosticDetail: '',
     lastSyncTime: '--:--:--',
     availableModels: [],
     rawGroups: [],
@@ -61,6 +216,7 @@ const liveQuotaState = {
         weeklyResetIso: '',
         weeklyResetClock: '',
         weeklyTimeRemPct: null,
+        depletionEta: { status: 'none', etaHours: null, textZh: '', textEn: '' },
         fiveHourPercent: 0,
         fiveHourDisabled: false,
         fiveHourResetTimeZh: '5小时滚动刷新',
@@ -77,6 +233,7 @@ const liveQuotaState = {
         weeklyResetIso: '',
         weeklyResetClock: '',
         weeklyTimeRemPct: null,
+        depletionEta: { status: 'none', etaHours: null, textZh: '', textEn: '' },
         fiveHourPercent: 0,
         fiveHourDisabled: false,
         fiveHourResetTimeZh: '5小时滚动刷新',
@@ -143,15 +300,27 @@ function findAgyBinary() {
 function queryAgyUsageCli() {
     return new Promise((resolve, reject) => {
         const bin = findAgyBinary();
-        if (!bin) return reject(new Error('agy CLI binary not found'));
+        if (!bin) {
+            const e = new Error('agy CLI binary not found');
+            e.diagnosticCode = 'agy-not-found';
+            return reject(e);
+        }
         const start = Date.now();
-        execFile(bin, ['usage', '--json'], { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+        execFile(bin, ['usage', '--json'], { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+            const combinedOut = `${stdout || ''}\n${stderr || ''}`;
+            const isAuthErr = /unauthenticated|not\s+signed\s+in|not\s+logged\s+in|sign\s+in|login\s+required|unauthorized|no\s+active\s+account/i.test(combinedOut);
             if (err || !stdout) {
+                const wrapped = err || new Error('Empty agy usage output');
                 if (err && err.code === 'ENOENT') {
                     cachedAgyBin = null;
                     agyMissingUntil = Date.now() + 60000;
+                    wrapped.diagnosticCode = 'agy-not-found';
+                } else if (isAuthErr) {
+                    wrapped.diagnosticCode = 'not-signed-in';
+                } else {
+                    wrapped.diagnosticCode = 'sync-error';
                 }
-                return reject(err || new Error('Empty agy usage output'));
+                return reject(wrapped);
             }
             const elapsed = Date.now() - start;
             try {
@@ -161,9 +330,12 @@ function queryAgyUsageCli() {
                 if (parsed && parsed.command && parsed.command.data && Array.isArray(parsed.command.data.groups)) {
                     resolve({ source: 'agy-cli', json: parsed, elapsed });
                 } else {
-                    reject(new Error('Invalid agy usage JSON structure'));
+                    const e = new Error('Invalid agy usage JSON structure');
+                    e.diagnosticCode = isAuthErr ? 'not-signed-in' : 'sync-error';
+                    reject(e);
                 }
             } catch (parseErr) {
+                parseErr.diagnosticCode = isAuthErr ? 'not-signed-in' : 'sync-error';
                 reject(parseErr);
             }
         });
@@ -587,6 +759,14 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
     const hints = targetState._modelQuotaHints || {};
     writePool(targetState.gemini, bestGemini, hints.gemini, Boolean(bestClaude));
     writePool(targetState.claude, bestClaude, hints.claude, Boolean(bestGemini));
+    if (targetState === liveQuotaState) {
+        recordQuotaHistorySample(
+            targetState.gemini.unavailable ? null : targetState.gemini.weeklyPercent,
+            targetState.claude.unavailable ? null : targetState.claude.weeklyPercent
+        );
+    }
+    targetState.gemini.depletionEta = computeQuotaDepletionEta(targetState.gemini, quotaHistory, 'gW');
+    targetState.claude.depletionEta = computeQuotaDepletionEta(targetState.claude, quotaHistory, 'cW');
     targetState.rawGroups = rawGroups;
 
     if (discoveredModels.length > 0) {
@@ -600,7 +780,7 @@ function applyQuotaSummaryResponse(summaryJson, targetState = liveQuotaState) {
     return true;
 }
 
-function refreshPoolLiveCountdowns(pool) {
+function refreshPoolLiveCountdowns(pool, historyKey) {
     if (!pool || typeof pool !== 'object') return;
     if (pool.weeklyResetIso) {
         const liveW = computeCountdownFromIso(pool.weeklyResetIso);
@@ -610,6 +790,11 @@ function refreshPoolLiveCountdowns(pool) {
         }
         pool.weeklyResetClock = formatLocalResetClock(pool.weeklyResetIso);
         pool.weeklyTimeRemPct = computeWeekTimeRemainingPct(pool.weeklyResetIso);
+    }
+    if (historyKey) {
+        pool.depletionEta = computeQuotaDepletionEta(pool, quotaHistory, historyKey);
+    } else if (!pool.depletionEta) {
+        pool.depletionEta = { status: 'none', etaHours: null, textZh: '', textEn: '' };
     }
     if (pool.fiveHourDisabled) {
         pool.fiveHourPercent = 0;
@@ -638,8 +823,8 @@ function restoreSavedQuotaState(lastSavedState, targetState = liveQuotaState) {
 
     Object.assign(targetState.gemini, lastSavedState.gemini);
     Object.assign(targetState.claude, lastSavedState.claude);
-    refreshPoolLiveCountdowns(targetState.gemini);
-    refreshPoolLiveCountdowns(targetState.claude);
+    refreshPoolLiveCountdowns(targetState.gemini, 'gW');
+    refreshPoolLiveCountdowns(targetState.claude, 'cW');
 
     if (lastSavedState.lastSyncTime) targetState.lastSyncTime = lastSavedState.lastSyncTime;
     if (lastSavedState.dataSource) targetState.dataSource = lastSavedState.dataSource;
@@ -1017,28 +1202,32 @@ async function probeLanguageServerQuota() {
 
 async function fetchLiveQuota(context, speedState) {
     if (isFetchingQuota) {
-        refreshPoolLiveCountdowns(liveQuotaState.gemini);
-        refreshPoolLiveCountdowns(liveQuotaState.claude);
+        refreshPoolLiveCountdowns(liveQuotaState.gemini, 'gW');
+        refreshPoolLiveCountdowns(liveQuotaState.claude, 'cW');
         return liveQuotaState;
     }
     isFetchingQuota = true;
     const nowTime = formatClockHms();
     if (speedState) speedState.lastMeasuredTime = nowTime;
 
+    let agyErrCode = '';
+    let agyErrMsg = '';
     try {
         const tStart = Date.now();
         let res = null;
 
         try {
             res = await queryAgyUsageCli();
-        } catch (_) {
+        } catch (agyErr) {
+            agyErrCode = (agyErr && agyErr.diagnosticCode) ? agyErr.diagnosticCode : 'sync-error';
+            agyErrMsg = (agyErr && agyErr.message) ? String(agyErr.message).slice(0, 140) : '';
             /* Explicit safe fallback: try legacy Language Server local IPC */
             res = await probeLanguageServerQuota();
         }
 
         const roundTrip = Date.now() - tStart;
         if (speedState && roundTrip > 0) {
-            speedState.latencyMs = Math.min(250, Math.max(3, roundTrip));
+            speedState.latencyMs = Math.min(5000, Math.max(1, roundTrip));
         }
 
         if (res && res.json) {
@@ -1055,6 +1244,8 @@ async function fetchLiveQuota(context, speedState) {
                 liveQuotaState.isLive = true;
                 liveQuotaState.isLoading = false;
                 liveQuotaState.dataSource = res.source || 'language-server';
+                liveQuotaState.diagnosticCode = 'ok';
+                liveQuotaState.diagnosticDetail = '';
                 if (Array.isArray(liveQuotaState.rawGroups) && liveQuotaState.rawGroups.length > 0) {
                     const summaryLine = liveQuotaState.rawGroups
                         .map(g => `${g.displayName} [${g.family}] (7d:${g.weeklyPercent ?? '--'}%, 5h:${g.fiveHourDisabled ? 'locked' : (g.fiveHourPercent ?? '--') + '%'})`)
@@ -1063,10 +1254,8 @@ async function fetchLiveQuota(context, speedState) {
                 }
             }
 
-            if (speedState && res.elapsed) {
-                speedState.latencyMs = res.source === 'agy-cli'
-                    ? Math.min(250, Math.max(5, Math.round(res.elapsed / 10)))
-                    : res.elapsed;
+            if (speedState && typeof res.elapsed === 'number' && res.elapsed > 0) {
+                speedState.latencyMs = Math.min(5000, Math.max(1, Math.round(res.elapsed)));
             }
 
             if (context) {
@@ -1077,11 +1266,13 @@ async function fetchLiveQuota(context, speedState) {
                 }
             }
         }
-    } catch (_) {
+    } catch (syncErr) {
         /* Explicit safe fallback: refresh live ISO countdowns even when offline */
-        refreshPoolLiveCountdowns(liveQuotaState.gemini);
-        refreshPoolLiveCountdowns(liveQuotaState.claude);
+        refreshPoolLiveCountdowns(liveQuotaState.gemini, 'gW');
+        refreshPoolLiveCountdowns(liveQuotaState.claude, 'cW');
         liveQuotaState.isLoading = false;
+        liveQuotaState.diagnosticCode = agyErrCode || 'sync-error';
+        liveQuotaState.diagnosticDetail = agyErrMsg || (syncErr && syncErr.message ? String(syncErr.message).slice(0, 140) : '');
     } finally {
         isFetchingQuota = false;
     }
@@ -1095,6 +1286,10 @@ module.exports = {
     DEFAULT_GEMINI_MODELS,
     DEFAULT_CLAUDE_MODELS,
     liveQuotaState,
+    initQuotaServiceStorage,
+    getQuotaHistory,
+    recordQuotaHistorySample,
+    computeQuotaDepletionEta,
     getLiveQuotaState,
     findAgyBinary,
     queryAgyUsageCli,

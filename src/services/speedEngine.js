@@ -72,6 +72,16 @@ function getAntigravityDataRoots(userHome) {
 
 let cachedBrainBytesTotal = 0;
 let cachedBrainLatestMtime = 0;
+let lastConvScanSnapshot = { ts: 0, rootsSig: '', entriesByRoot: null };
+
+function getRecentConvDirSnapshot(rootsSig, maxAgeMs = 1200) {
+    if (lastConvScanSnapshot.entriesByRoot &&
+        lastConvScanSnapshot.rootsSig === rootsSig &&
+        (Date.now() - lastConvScanSnapshot.ts) <= maxAgeMs) {
+        return lastConvScanSnapshot.entriesByRoot;
+    }
+    return null;
+}
 
 function syncMeasuredStepVelocity(lastStepTps, avgStepTps, recentStepTps) {
     if (typeof lastStepTps === 'number' && lastStepTps > 0 && lastStepTps <= 400) {
@@ -103,12 +113,14 @@ function scanRealTimeConversationActivity() {
         // Deduplicate per-conversation byte sizes across migrated roots (`antigravity` vs `antigravity-ide`)
         const dbBytesByCid = new Map();
         const logBytesByCid = new Map();
+        const entriesByRoot = new Map();
         // Fast-path during deep idle: skip redundant full brain/ NTFS sweeps 3 out of 4 ticks (conversations/ still checked every tick for instant wake-up)
         const skipBrainSweep = consecutiveIdleCount >= 6 && (consecutiveIdleCount % 4 !== 0) && cachedBrainBytesTotal > 0;
 
         for (const root of dataRoots) {
             const convDir = path.join(root, 'conversations');
             const brainDir = path.join(root, 'brain');
+            const rootEntries = [];
 
             if (fs.existsSync(convDir)) {
                 try {
@@ -119,6 +131,7 @@ function scanRealTimeConversationActivity() {
                             const p = path.join(convDir, f);
                             try {
                                 const st = fs.statSync(p);
+                                rootEntries.push({ f, cid, kind: 'wal', p, size: st.size, mtimeMs: st.mtimeMs });
                                 // Ignore 0-byte checkpointed WAL files (prevents false mtime spikes from read-only opens)
                                 if (st.size > 0) {
                                     if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
@@ -132,6 +145,7 @@ function scanRealTimeConversationActivity() {
                             const p = path.join(convDir, f);
                             try {
                                 const st = fs.statSync(p);
+                                rootEntries.push({ f, cid, kind: f.endsWith('.db') ? 'db' : 'pb', p, size: st.size, mtimeMs: st.mtimeMs });
                                 if (st.mtimeMs > latestMtime) latestMtime = st.mtimeMs;
                                 const cur = dbBytesByCid.get(cid) || { db: 0, wal: 0 };
                                 if (st.size > cur.db) cur.db = st.size;
@@ -141,6 +155,7 @@ function scanRealTimeConversationActivity() {
                     }
                 } catch (_) { /* Explicit safe fallback: non-blocking */ }
             }
+            entriesByRoot.set(root, rootEntries);
 
             if (!skipBrainSweep && fs.existsSync(brainDir)) {
                 try {
@@ -187,6 +202,7 @@ function scanRealTimeConversationActivity() {
         }
 
         const now = Date.now();
+        lastConvScanSnapshot = { ts: now, rootsSig: dataRoots.join('|'), entriesByRoot };
         const diffMs = latestMtime > 0 ? (now - latestMtime) : 999999;
         const probeLatency = now - tStart;
         if (probeLatency >= 0) {
@@ -303,6 +319,7 @@ module.exports = {
     getLiveSpeedState,
     getStreamingInFlightTokens,
     getAntigravityDataRoots,
+    getRecentConvDirSnapshot,
     scanRealTimeConversationActivity,
     syncMeasuredStepVelocity,
     updateLiveSpeedEngine,

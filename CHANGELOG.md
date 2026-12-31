@@ -1,5 +1,20 @@
 # Change Log (更新日志)
 
+## [2.2.0] - 2026-12-30
+### Highlights (EN)
+- **Quota Depletion ETA Prediction (`src/services/quotaService.js`, `src/ui/dashboardView.js`, `src/ui/statusBar.js`)**: Persists a compact local 7-day quota history ring (`agPrivateCockpit.quotaHistoryV1`) to estimate whether Gemini & Claude weekly pools will last until reset (`On track to reset ✓`) or when they will deplete (`~1.8d to empty`), displayed in both the Dashboard and Status Bar Tooltip.
+- **Interactive 7-Day Burn Drill-Down, Zero-Jank Streaming, View Persistence & CSV/JSON Export (`X`) (`src/ui/dashboardClient.js`, `src/services/tokenScanner.js`, `src/services/speedEngine.js`)**: Clicking any bar in the 7-day burn histogram filters sessions active on that exact day (`activeDays`) and pins the day readout; live streaming patches ledger rows in-place with zero `innerHTML` teardown and shares `conversations/` `stat` snapshots (~50% lower I/O) while pruning deleted session caches; precision mode, active tab, sort order, and filters persist via `vscode.setState()`; added shortcut `X` & `agPrivateCockpit.exportAudit` for offline `.csv` / `.json` export and included depletion ETA + `%/day` burn rate in tooltips & Markdown reports (`C`).
+- **Configurable Status Bar Click Action & Cross-Window Alert Dedupe (`src/ui/statusBar.js`, `src/services/alertService.js`, `package.json`)**: Added `agPrivateCockpit.statusBarClickAction` (`dashboard` / `sidebar` / `quickOverview` / `refresh`) and 120s cross-window notification deduplication so multi-window IDE sessions never double-toast.
+- **Strict Nonce Offline CSP, Deferred Hidden Full-Render & Diagnostic Banners (`src/ui/dashboard*.js`, `src/services/quotaService.js`, `src/extension.js`)**: Hardened Webview CSP to cryptographic `script-src 'nonce-...'` + `img-src data:;` with centralized event delegation (zero inline `on*=` handlers, zero `https:` image origins); deferred `forceFullRender` HTML rebuilds while Panel/Sidebar is hidden; added adaptive 3s background DB hydration (`hasPendingHydration`); surfaced real `agy` sign-in/missing diagnostic banners; aligned Public API `tokens.activeLastStepTps`/`activeAvgStepTps` fields and honest CLI round-trip `latencyMs`.
+- **4-Module Dashboard Decomposition & Node 24 CI + Real `node:sqlite` Suite**: Split the 3,963-line `dashboard.js` monolith into `dashboard.js`, `dashboardView.js`, `dashboardClient.js`, and `dashboardStyles.js`; upgraded GitHub Actions to `checkout@v7.0.1`, `setup-node@v7.2.0`, `action-gh-release@v3.1.1` with `[20.x, 22.x, 24.x]` matrix and real `node:sqlite` integration tests (`FM-35`–`FM-37`).
+
+### 新增与优化 (中文详情)
+- **🔮 7 天配额耗尽预测（ETA）**：本地维护最近 7 天轻量配额采样环，结合当前周期衰减斜率自动给出「预计可撑至重置 ✓」或「约 X 小时/天后触底」预测徽章，驾驶舱与状态栏悬浮窗同步展示。
+- **📅 7 天柱图钻取、流式原位无闪烁更新、状态记忆与本地 CSV / JSON 导出（`X`）**：点击 7 天柱图任意柱条按当天真实活跃记录（`activeDays`）筛选账本并锁定读数；流式输出改为单行原位 DOM 补丁并共享 `conversations/` 目录 `stat` 快照（I/O 开销减半）、自动清理已删会话内存缓存；视图状态通过 `vscode.setState()` 持久化；新增快捷键 `X`、`agPrivateCockpit.exportAudit` 命令及账本「导出账单」，并在悬浮提示与 `C` 键报告中补齐 ETA 速率信息。
+- **⚙️ 状态栏点击动作可配置 & 多窗口告警去重**：新增 `agPrivateCockpit.statusBarClickAction`（`dashboard` / `sidebar` / `quickOverview` / `refresh`），并在 `alertService.js` 引入 120s 跨窗口防重复通知锁。
+- **🛡️ 严格 Nonce 离线 CSP、隐藏标签页延迟全量重建、自适应大库水合与异常诊断条**：Webview 彻底移除 `script-src 'unsafe-inline'`、`img-src https:` 及所有内联 `on*=` 属性改用事件委托；隐藏面板/侧边栏在主题或配置变更时不再空耗重绘；未水合完历史大库时自动以 3 秒轻量节拍加速补全；新增 `agy` 未登录/未就绪诊断提示，并修复公开 API `activeLastStepTps`/`activeAvgStepTps` 字段对齐与真实 CLI 耗时统计。
+- **🏗️ 单体 Webview 模块化拆解 & CI 现代化**：将 3,963 行 `dashboard.js` 拆解为 4 个职责清晰的独立模块；GitHub Actions 全面升级至 Node 24 原生版本（`checkout@v7.0.1`、`setup-node@v7.2.0`、`action-gh-release@v3.1.1`），测试矩阵升级为 `[20.x, 22.x, 24.x]` 并新增真实 `node:sqlite` 端到端集成测试（`FM-35`–`FM-37`）。
+
 ## [2.1.20] - 2026-12-29
 ### Documentation, Marketplace Metadata & Release Pipeline Sync
 - **📋 Automated Release Notes Extraction (`.github/workflows/release.yml`)**: Automatically extracts the exact `## [X.Y.Z]` section from `CHANGELOG.md` into every GitHub Release body (replacing blank auto-generated links on tag pushes).
